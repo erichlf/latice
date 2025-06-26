@@ -1,6 +1,6 @@
 import pygame
 
-from .components import Board, Deck
+from components import Board, Deck
 
 # Constants
 MIN_TILE_SIZE = 40  # Minimum size for tiles in pixels
@@ -38,6 +38,15 @@ class UIManager:
             "coral_reef": (64, 224, 208),
             "fire": (255, 69, 0),
             "water": (30, 144, 255),
+            "white": (255, 255, 255),
+            "black": (0, 0, 0),
+            "yellow": (255, 255, 0),
+            "navy": (0, 0, 50),
+            "purple": (128, 0, 128),
+            "red": (255, 0, 0),
+            "green": (0, 255, 0),
+            "sky": (135, 206, 235),
+            "grey": (105, 105, 105),
         }
 
         # Calculate dynamic layout
@@ -117,7 +126,8 @@ class UIManager:
                 )
 
     def draw_tile(self, tile, x: int, y: int) -> None:
-        """Draw a single game tile.
+        """
+        Draw a single game tile.
 
         Args:
             tile: Tile object with color and element_symbol attributes
@@ -133,14 +143,15 @@ class UIManager:
 
         # Element symbol
         font = pygame.font.Font(None, self.tile_size // 2)
-        text = font.render(tile.element_symbol, True, (255, 255, 255))
+        text = font.render(tile.shape, True, (255, 255, 255))
         text_rect = text.get_rect(
             center=(x + self.tile_size // 2, y + self.tile_size // 2)
         )
         self.screen.blit(text, text_rect)
 
     def draw_player_hand(self, hand: list) -> None:
-        """Draw player's hand of tiles at the bottom of the screen.
+        """
+        Draw player's hand of tiles at the bottom of the screen.
 
         Args:
             hand: List of 5 tiles to display
@@ -156,7 +167,8 @@ class UIManager:
                 self.draw_tile(tile, x, y)
 
     def draw_scoreboard(self, players: list) -> None:
-        """Draw player scores and resource counters on the right sidebar.
+        """
+        Draw player scores and resource counters on the right sidebar.
 
         Args:
             players: List of player objects with score, sun_stones, half_stones
@@ -176,7 +188,8 @@ class UIManager:
             y += 60
 
     def _draw_text(self, text: str, pos: tuple[int, int], size: int) -> None:
-        """Helper function to draw text on the screen.
+        """
+        Helper function to draw text on the screen.
 
         Args:
             text: Text to display
@@ -188,7 +201,8 @@ class UIManager:
         self.screen.blit(text_surface, pos)
 
     def render(self, players: list, current_player) -> None:
-        """Main render method that updates all UI components.
+        """
+        Main render method that updates all UI components.
 
         Args:
             players: List of all player objects

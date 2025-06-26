@@ -2,8 +2,8 @@ import pygame
 import sys
 from pygame.locals import QUIT
 
-from .components import Board, Deck
-from .ui import UIManager
+from components import Board, Deck, Player, Tile
+from ui import UIManager
 
 SCREEN_WIDTH = 1200
 SCREEN_HEIGHT = 800
@@ -17,8 +17,9 @@ def main():
     # Initialize your game objects
     board = Board()
     deck = Deck()
-    players = [...]
+    players = [Player("Erich"), Player("Rowan")]
 
+    board.place_tile(Tile("sky", "fire"), 4, 4)
     ui = UIManager(screen, board, deck)
 
     # Main game loop
