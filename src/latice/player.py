@@ -81,6 +81,18 @@ def standard_setup(names: Sequence[str], rng: random.Random) -> list[Player]:
     return players
 
 
+def kiddie_setup(names: Sequence[str], rng: random.Random) -> list[Player]:
+    stripped_names = _validate_setup(names, rng)
+    player_count = len(stripped_names)
+    tiles = [tile for tile in build_deck() if not tile.is_wind]
+    shuffle(tiles, rng)
+    players = []
+    for index, name in enumerate(stripped_names):
+        dealt = tiles[index::player_count]
+        players.append(Player(name, dealt[5:], dealt[:5], sunstones=0, halfstones=0))
+    return players
+
+
 def tournament_setup(names: Sequence[str], rng: random.Random) -> list[Player]:
     stripped_names = _validate_setup(names, rng)
     player_count = len(stripped_names)

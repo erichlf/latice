@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from enum import Enum, auto
 
 from latice.board import Board
 
@@ -10,6 +11,18 @@ _BASE_AWARDS = {
     3: (1, 0),
     4: (2, 0),
 }
+_KIDDIE_BASE_AWARDS = {
+    0: (0, 0),
+    1: (0, 1),
+    2: (1, 0),
+    3: (1, 0),
+    4: (1, 0),
+}
+
+
+class ScoringMode(Enum):
+    STANDARD = auto()
+    KIDDIE = auto()
 
 
 @dataclass(frozen=True)
@@ -25,9 +38,13 @@ class Award:
                 raise ValueError("award fields must be non-negative")
 
 
-def score_placement(board: Board, pos: tuple[int, int]) -> Award:
+def score_placement(
+    board: Board, pos: tuple[int, int], mode: ScoringMode = ScoringMode.STANDARD
+) -> Award:
     if not isinstance(board, Board):
         raise TypeError("board must be a Board")
+    if not isinstance(mode, ScoringMode):
+        raise TypeError("mode must be a ScoringMode")
     tile = board.tile_at(pos)
     if tile is None:
         raise ValueError("cannot score an empty square")
@@ -44,7 +61,8 @@ def score_placement(board: Board, pos: tuple[int, int]) -> Award:
         if not tile.matches(neighbor):
             raise ValueError("neighbor does not match placed tile")
         matches += 1
-    sunstones, halfstones = _BASE_AWARDS[matches]
+    awards = _KIDDIE_BASE_AWARDS if mode is ScoringMode.KIDDIE else _BASE_AWARDS
+    sunstones, halfstones = awards[matches]
     if board.is_sun_square(pos):
         sunstones += 1
     return Award(sunstones, halfstones)

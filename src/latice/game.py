@@ -4,7 +4,7 @@ from enum import Enum, auto
 
 from latice.board import BOARD_SIZE, Board
 from latice.player import Player
-from latice.scoring import Award, score_placement
+from latice.scoring import Award, ScoringMode, score_placement
 from latice.tiles import Tile, shuffle
 
 
@@ -39,6 +39,7 @@ class Game:
         players: list[Player],
         first_player_index: int,
         rng: random.Random | None = None,
+        mode: ScoringMode = ScoringMode.STANDARD,
     ) -> None:
         if not isinstance(board, Board):
             raise TypeError("board must be a Board")
@@ -58,10 +59,13 @@ class Game:
             raise TypeError("first_player_index must be an int")
         if not 0 <= first_player_index < len(players):
             raise ValueError("first_player_index out of range")
+        if not isinstance(mode, ScoringMode):
+            raise TypeError("mode must be a ScoringMode")
         self._board = board
         self._players = list(players)
         self._current_index = first_player_index
         self._rng = rng if rng is not None else random.Random()
+        self._mode = mode
         self._turn_placements = 0
         self._free_moves = 0
         self._outcome: Outcome | None = None
@@ -103,6 +107,8 @@ class Game:
 
     @property
     def free_moves_remaining(self) -> int:
+        if self._mode is ScoringMode.KIDDIE:
+            return 0
         return self._free_moves
 
     @property
@@ -116,7 +122,8 @@ class Game:
     def can_buy_back_wind(self) -> bool:
         player = self.current_player
         return (
-            self._outcome is None
+            self._mode is not ScoringMode.KIDDIE
+            and self._outcome is None
             and bool(self._wind_discard)
             and len(player.rack) < 5
             and player.sunstones >= self.wind_buyback_cost
@@ -135,6 +142,8 @@ class Game:
             raise TypeError("payment must be a Payment or None")
         if not can_place:
             raise ValueError("illegal placement")
+        if self._mode is ScoringMode.KIDDIE and self._turn_placements >= 1:
+            raise ValueError("kiddie mode allows one move per turn")
         plan = self._validate_move_payment(payment)
         _, can_place = self._placement_tile(player, index, pos, tile)
         if not can_place:
@@ -142,7 +151,7 @@ class Game:
         self._apply_move_payment(plan)
         player.rack.pop(index)
         self._board.place(tile, pos)
-        award = score_placement(self._board, pos)
+        award = score_placement(self._board, pos, self._mode)
         player.sunstones += award.sunstones
         player.halfstones += award.halfstones
         self._turn_placements += 1
@@ -169,6 +178,8 @@ class Game:
             raise ValueError("tile must be a wind tile")
         if not can_shift:
             raise ValueError("illegal shift")
+        if self._mode is ScoringMode.KIDDIE:
+            raise ValueError("wind tiles are banned in kiddie mode")
         plan = self._validate_move_payment(payment)
         _, can_shift = self._wind_tile_shift(player, index, source, dest, tile)
         if not tile.is_wind:
@@ -205,6 +216,8 @@ class Game:
             raise ValueError("index out of range")
         if len(indices) > len(player.pool):
             raise ValueError("not enough tiles in pool")
+        if self._mode is ScoringMode.KIDDIE and self._turn_placements >= 1:
+            raise ValueError("kiddie mode allows one move per turn")
         plan = self._validate_move_payment(payment)
         selected = sorted(indices)
         exchanged = [player.rack[index] for index in selected]
@@ -225,6 +238,8 @@ class Game:
     def buy_back_wind(self) -> None:
         if self._outcome is not None:
             raise ValueError("game is over")
+        if self._mode is ScoringMode.KIDDIE:
+            raise ValueError("wind tiles are banned in kiddie mode")
         if not self._wind_discard:
             raise ValueError("discard pile is empty")
         player = self.current_player
@@ -306,10 +321,16 @@ class Game:
     def grant_free_move(self) -> None:
         if self._outcome is not None:
             raise ValueError("game is over")
+        if self._mode is ScoringMode.KIDDIE:
+            raise ValueError("free moves are unavailable in kiddie mode")
         self._free_moves += 1
 
     def available_payments(self) -> tuple[Payment, ...]:
-        if self._outcome is not None or self.is_next_move_free:
+        if (
+            self._mode is ScoringMode.KIDDIE
+            or self._outcome is not None
+            or self.is_next_move_free
+        ):
             return ()
         return tuple(payment for payment in Payment if self._can_afford(payment))
 
@@ -333,10 +354,16 @@ class Game:
                 continue
             if any(self._board.can_place(tile, pos) for pos in empty_squares):
                 return True
-        if any(tile.is_wind for tile in sim_rack) and self._has_legal_shift():
+        if (
+            self._mode is not ScoringMode.KIDDIE
+            and any(tile.is_wind for tile in sim_rack)
+            and self._has_legal_shift()
+        ):
             return True
         if sim_rack and sim_pool:
             return True
+        if self._mode is ScoringMode.KIDDIE:
+            return False
         return (
             player.sunstones >= self.wind_buyback_cost
             and len(sim_rack) < 5

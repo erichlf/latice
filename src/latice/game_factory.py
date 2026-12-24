@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 class SetupKind(Enum):
     STANDARD = auto()
     TOURNAMENT = auto()
+    KIDDIE = auto()
     FAST_START = auto()
     SPIKE = auto()
     ENDGAME = auto()
@@ -164,7 +165,13 @@ def create_game(
     # requires no rules modules loaded eagerly.
     from latice.board import Board
     from latice.game import Game
-    from latice.player import _validate_setup, standard_setup, tournament_setup
+    from latice.player import (
+        _validate_setup,
+        kiddie_setup,
+        standard_setup,
+        tournament_setup,
+    )
+    from latice.scoring import ScoringMode
 
     if not isinstance(setup, SetupKind):
         raise TypeError("setup must be a SetupKind")
@@ -174,9 +181,16 @@ def create_game(
     if setup is SetupKind.STANDARD:
         board = Board()
         players = standard_setup(stripped_names, rng)
+        mode = ScoringMode.STANDARD
     elif setup is SetupKind.TOURNAMENT:
         board = Board()
         players = tournament_setup(stripped_names, rng)
+        mode = ScoringMode.STANDARD
+    elif setup is SetupKind.KIDDIE:
+        board = Board()
+        players = kiddie_setup(stripped_names, rng)
+        mode = ScoringMode.KIDDIE
     else:
         board, players = _preset_setup(stripped_names, rng, first_player_index, setup)
-    return Game(board, players, first_player_index, rng)
+        mode = ScoringMode.STANDARD
+    return Game(board, players, first_player_index, rng, mode)
