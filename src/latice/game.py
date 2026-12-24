@@ -1,9 +1,11 @@
+import random
 from dataclasses import dataclass
 from enum import Enum, auto
 
 from latice.board import BOARD_SIZE, Board
 from latice.player import Player
 from latice.scoring import Award, score_placement
+from latice.tiles import shuffle
 
 
 class EndReason(Enum):
@@ -31,9 +33,17 @@ class Outcome:
 
 
 class Game:
-    def __init__(self, board: Board, players: list[Player], first_player_index: int) -> None:
+    def __init__(
+        self,
+        board: Board,
+        players: list[Player],
+        first_player_index: int,
+        rng: random.Random | None = None,
+    ) -> None:
         if not isinstance(board, Board):
             raise TypeError("board must be a Board")
+        if rng is not None and not isinstance(rng, random.Random):
+            raise TypeError("rng must be a random.Random or None")
         if not isinstance(players, list):
             raise TypeError("players must be a list")
         if len(players) not in (2, 3, 4):
@@ -51,6 +61,7 @@ class Game:
         self._board = board
         self._players = list(players)
         self._current_index = first_player_index
+        self._rng = rng if rng is not None else random.Random()
         self._turn_placements = 0
         self._free_moves = 0
         self._outcome: Outcome | None = None
@@ -116,6 +127,38 @@ class Game:
             self._outcome = Outcome(player, EndReason.IMMEDIATE_WIN)
         return award
 
+    def exchange_tiles(self, indices, payment: Payment | None = None) -> None:
+        if self._outcome is not None:
+            raise ValueError("game is over")
+        if not isinstance(indices, (list, tuple)):
+            raise TypeError("indices must be a list or tuple")
+        for index in indices:
+            if isinstance(index, bool) or not isinstance(index, int):
+                raise TypeError("indices must contain only ints")
+        if payment is not None and not isinstance(payment, Payment):
+            raise TypeError("payment must be a Payment or None")
+        player = self.current_player
+        if not indices:
+            raise ValueError("indices must not be empty")
+        if len(set(indices)) != len(indices):
+            raise ValueError("indices must be unique")
+        if any(not 0 <= index < len(player.rack) for index in indices):
+            raise ValueError("index out of range")
+        if len(indices) > len(player.pool):
+            raise ValueError("not enough tiles in pool")
+        self._charge_move(payment)
+        selected = sorted(indices)
+        exchanged = [player.rack[index] for index in selected]
+        chosen = set(selected)
+        player.rack[:] = [
+            tile for index, tile in enumerate(player.rack) if index not in chosen
+        ]
+        for _ in selected:
+            player.rack.append(player.pool.pop())
+        player.pool.extend(exchanged)
+        shuffle(player.pool, self._rng)
+        self._turn_placements += 1
+
     def _payment_cost(self, payment: Payment) -> tuple[str, int]:
         if payment is Payment.SUNSTONE:
             return "sunstones", 1
@@ -161,7 +204,7 @@ class Game:
             raise TypeError("player must be a Player")
         if not any(member is player for member in self._players):
             raise ValueError("player is not in this game")
-        if player.pool:
+        if player.rack and player.pool:
             return True
         empty_squares = self._board.empty_squares()
         for tile in player.rack:

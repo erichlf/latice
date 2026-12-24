@@ -1,3 +1,5 @@
+import random
+from collections import Counter
 from dataclasses import FrozenInstanceError, fields
 
 import pytest
@@ -12,6 +14,23 @@ RED_BIRD = Tile(Color.RED, Shape.BIRD)
 RED_TURTLE = Tile(Color.RED, Shape.TURTLE)
 NAVY_BIRD = Tile(Color.NAVY, Shape.BIRD)
 NAVY_TURTLE = Tile(Color.NAVY, Shape.TURTLE)
+YELLOW_BIRD = Tile(Color.YELLOW, Shape.BIRD)
+YELLOW_TURTLE = Tile(Color.YELLOW, Shape.TURTLE)
+PURPLE_BIRD = Tile(Color.PURPLE, Shape.BIRD)
+PURPLE_TURTLE = Tile(Color.PURPLE, Shape.TURTLE)
+TEAL_BIRD = Tile(Color.TEAL, Shape.BIRD)
+TEAL_TURTLE = Tile(Color.TEAL, Shape.TURTLE)
+GREEN_BIRD = Tile(Color.GREEN, Shape.BIRD)
+GREEN_TURTLE = Tile(Color.GREEN, Shape.TURTLE)
+
+
+class FixedShuffleRandom(random.Random):
+    def __init__(self):
+        super().__init__(0)
+        self.calls = 0
+
+    def shuffle(self, x):
+        self.calls += 1
 
 
 def make_players(*names):
@@ -33,6 +52,7 @@ def snapshot(game):
         game.outcome,
         game.is_opening_move,
         game._free_moves,
+        game._turn_placements,
     )
 
 
@@ -139,6 +159,22 @@ def test_game_allows_non_empty_board_and_arbitrary_player_contents():
     game = Game(board, [Player("Alice", [NAVY_TURTLE], [RED_BIRD], 3, 2), Player("Bob")], 0)
     assert game.board is board
     assert game.is_opening_move is False
+
+
+def test_game_accepts_three_arguments_without_rng():
+    game = Game(Board(), make_players(), 0)
+    assert game.current_player_index == 0
+
+
+@pytest.mark.parametrize("rng", [0, "seed", object(), True, random])
+def test_game_rejects_non_random_rng(rng):
+    with pytest.raises(TypeError):
+        Game(Board(), make_players(), 0, rng)
+
+
+def test_game_accepts_random_rng():
+    game = Game(Board(), make_players(), 0, random.Random(7))
+    assert game.current_player_index == 0
 
 
 def test_opening_placement_goes_on_moon_and_awards_nothing():
@@ -423,9 +459,17 @@ def test_has_legal_action_rejects_player_outside_roster_by_identity():
         game.has_legal_action(Player("Bob"))
 
 
-def test_has_legal_action_pool_only_is_true():
+def test_has_legal_action_empty_rack_with_pool_only_is_false():
     alice = Player("Alice", pool=[WIND_TILE], rack=[])
     game = Game(Board(), [alice, Player("Bob")], 0)
+    assert game.has_legal_action(alice) is False
+
+
+def test_has_legal_action_wind_only_rack_with_pool_is_true():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", pool=[WIND_TILE], rack=[WIND_TILE])
+    game = Game(board, [alice, Player("Bob")], 0)
     assert game.has_legal_action(alice) is True
 
 
@@ -511,9 +555,9 @@ def test_turn_end_refill_empty_pool_leaves_rack(action):
 
 def test_rotation_wraps_from_last_player_to_first():
     players = [
-        Player("Alice", pool=[WIND_TILE]),
-        Player("Bob", pool=[WIND_TILE]),
-        Player("Carol", pool=[WIND_TILE]),
+        Player("Alice", pool=[WIND_TILE], rack=[WIND_TILE]),
+        Player("Bob", pool=[WIND_TILE], rack=[WIND_TILE]),
+        Player("Carol", pool=[WIND_TILE], rack=[WIND_TILE]),
     ]
     game = Game(Board(), players, 2)
     assert game.end_turn() is None
@@ -976,4 +1020,412 @@ def test_actions_raise_after_game_over_but_reads_and_legal_action_still_work():
         game.end_turn()
     with pytest.raises(ValueError):
         game.pass_turn()
+    assert snapshot(game) == before
+
+
+def _exchange_game(rack, pool, *, rack_bob=None, pool_bob=None, rng=None):
+    alice = Player("Alice", pool=pool, rack=rack)
+    bob = Player(
+        "Bob",
+        pool=list(pool_bob) if pool_bob is not None else [WIND_TILE],
+        rack=list(rack_bob) if rack_bob is not None else [RED_BIRD],
+    )
+    return Game(Board(), [alice, bob], 0, rng=rng)
+
+
+def test_exchange_one_tile_replaces_from_pool_end_and_shuffles_once():
+    rng = FixedShuffleRandom()
+    alice_rack = [RED_BIRD, NAVY_TURTLE, NAVY_BIRD]
+    alice_pool = [YELLOW_TURTLE, RED_TURTLE, YELLOW_BIRD]
+    bob_rack = [PURPLE_BIRD]
+    bob_pool = [PURPLE_TURTLE, TEAL_BIRD]
+    game = _exchange_game(
+        alice_rack, alice_pool, rack_bob=bob_rack, pool_bob=bob_pool, rng=rng
+    )
+    before_tiles = Counter(game.players[0].rack + game.players[0].pool)
+    bob_before = (list(game.players[1].rack), list(game.players[1].pool))
+
+    assert game.exchange_tiles([1]) is None
+
+    assert game.players[0].rack == [RED_BIRD, NAVY_BIRD, YELLOW_BIRD]
+    assert game.players[0].pool == [YELLOW_TURTLE, RED_TURTLE, NAVY_TURTLE]
+    assert len(game.players[0].rack) == len(alice_rack)
+    assert Counter(game.players[0].rack + game.players[0].pool) == before_tiles
+    assert rng.calls == 1
+    assert (game.players[1].rack, game.players[1].pool) == bob_before
+
+
+def test_exchange_several_tiles_sorts_indices_and_draws_in_pop_order():
+    rng = FixedShuffleRandom()
+    alice_rack = [RED_BIRD, RED_TURTLE, NAVY_BIRD, NAVY_TURTLE, YELLOW_BIRD]
+    alice_pool = [
+        YELLOW_TURTLE,
+        PURPLE_BIRD,
+        PURPLE_TURTLE,
+        TEAL_BIRD,
+        TEAL_TURTLE,
+        GREEN_BIRD,
+        GREEN_TURTLE,
+    ]
+    game = _exchange_game(alice_rack, alice_pool, rng=rng)
+    before_counts = Counter(alice_rack + alice_pool)
+
+    game.exchange_tiles([3, 0])
+
+    assert game.players[0].rack == [
+        RED_TURTLE,
+        NAVY_BIRD,
+        YELLOW_BIRD,
+        GREEN_TURTLE,
+        GREEN_BIRD,
+    ]
+    assert game.players[0].pool == [
+        YELLOW_TURTLE,
+        PURPLE_BIRD,
+        PURPLE_TURTLE,
+        TEAL_BIRD,
+        TEAL_TURTLE,
+        RED_BIRD,
+        NAVY_TURTLE,
+    ]
+    assert Counter(game.players[0].rack + game.players[0].pool) == before_counts
+    assert rng.calls == 1
+
+
+def test_exchange_full_small_rack_with_large_pool_preserves_rack_size_and_tiles():
+    rng = FixedShuffleRandom()
+    alice_rack = [RED_BIRD, RED_TURTLE, NAVY_BIRD]
+    alice_pool = [
+        NAVY_TURTLE,
+        YELLOW_BIRD,
+        YELLOW_TURTLE,
+        PURPLE_BIRD,
+        PURPLE_TURTLE,
+        TEAL_BIRD,
+    ]
+    game = _exchange_game(alice_rack, alice_pool, rng=rng)
+    before_counts = Counter(alice_rack + alice_pool)
+    bob_before = (list(game.players[1].rack), list(game.players[1].pool))
+
+    game.exchange_tiles([2, 0, 1])
+
+    assert game.players[0].rack == [TEAL_BIRD, PURPLE_TURTLE, PURPLE_BIRD]
+    assert game.players[0].pool == [
+        NAVY_TURTLE,
+        YELLOW_BIRD,
+        YELLOW_TURTLE,
+        RED_BIRD,
+        RED_TURTLE,
+        NAVY_BIRD,
+    ]
+    assert len(game.players[0].rack) == 3
+    assert Counter(game.players[0].rack + game.players[0].pool) == before_counts
+    assert rng.calls == 1
+    assert (game.players[1].rack, game.players[1].pool) == bob_before
+
+
+def test_exchange_does_not_draw_exchanged_tiles_in_same_exchange():
+    exchanged = RED_BIRD
+    game = _exchange_game(
+        [exchanged, NAVY_BIRD], [YELLOW_TURTLE, TEAL_BIRD, GREEN_TURTLE]
+    )
+
+    game.exchange_tiles((0,))
+
+    assert exchanged in game.players[0].pool
+    assert exchanged not in game.players[0].rack
+    assert game.players[0].rack == [NAVY_BIRD, GREEN_TURTLE]
+
+
+def test_exchange_allows_wind_tiles():
+    wind = Tile(None, None)
+    game = _exchange_game([wind, RED_BIRD], [NAVY_TURTLE, WIND_TILE])
+
+    game.exchange_tiles([0])
+
+    assert len(game.players[0].rack) == 2
+    assert game.players[0].rack[0] is RED_BIRD
+    assert game.players[0].rack[1] == WIND_TILE
+    assert Counter(game.players[0].rack + game.players[0].pool) == Counter(
+        [wind, RED_BIRD, NAVY_TURTLE, WIND_TILE]
+    )
+    assert game.outcome is None
+
+
+def test_exchange_on_opening_board_counts_as_turn_move():
+    alice = Player("Alice", pool=[NAVY_TURTLE, YELLOW_BIRD], rack=[RED_BIRD, WIND_TILE])
+    game = Game(Board(), [alice, Player("Bob")], 0, rng=FixedShuffleRandom())
+    assert game.is_opening_move is True
+
+    game.exchange_tiles([0])
+
+    assert game.is_opening_move is True
+    assert all(game.board.tile_at((r, c)) is None for r in range(9) for c in range(9))
+    assert alice.rack == [WIND_TILE, YELLOW_BIRD]
+    assert alice.pool == [NAVY_TURTLE, RED_BIRD]
+    assert game._turn_placements == 1
+    assert game.is_next_move_free is False
+    assert game.current_player is alice
+    assert game.outcome is None
+
+
+def test_exchange_with_seeded_rng_repeats_pool_order():
+    rack = [RED_BIRD, RED_TURTLE, NAVY_BIRD, NAVY_TURTLE, YELLOW_BIRD]
+    pool = [
+        YELLOW_TURTLE,
+        PURPLE_BIRD,
+        PURPLE_TURTLE,
+        TEAL_BIRD,
+        TEAL_TURTLE,
+        GREEN_BIRD,
+        GREEN_TURTLE,
+        WIND_TILE,
+    ]
+    first = _exchange_game(rack, pool, rng=random.Random(2024))
+    second = _exchange_game(rack, pool, rng=random.Random(2024))
+    other = _exchange_game(rack, pool, rng=random.Random(2025))
+
+    first.exchange_tiles([0, 4])
+    second.exchange_tiles([0, 4])
+    other.exchange_tiles([0, 4])
+
+    assert first.players[0].rack == second.players[0].rack
+    assert first.players[0].pool == second.players[0].pool
+    assert first.players[0].pool != other.players[0].pool
+
+
+def _placed_exchange_game(sunstones=2, halfstones=2):
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice",
+        pool=[
+            NAVY_TURTLE,
+            YELLOW_TURTLE,
+            PURPLE_BIRD,
+            PURPLE_TURTLE,
+            TEAL_BIRD,
+            TEAL_TURTLE,
+        ],
+        rack=[NAVY_BIRD, RED_TURTLE, NAVY_TURTLE],
+        sunstones=sunstones,
+        halfstones=halfstones,
+    )
+    game = Game(board, [alice, Player("Bob")], 0, rng=FixedShuffleRandom())
+    assert game.place_tile(0, (4, 5)) == Award(0, 0)
+    return game
+
+
+@pytest.mark.parametrize("payment", [Payment.SUNSTONE, Payment.HALFSTONES])
+def test_payment_on_free_exchange_deducts_nothing(payment):
+    alice = Player(
+        "Alice",
+        pool=[NAVY_TURTLE, YELLOW_BIRD],
+        rack=[RED_BIRD, NAVY_BIRD],
+        sunstones=2,
+        halfstones=2,
+    )
+    game = Game(Board(), [alice, Player("Bob")], 0, rng=FixedShuffleRandom())
+    assert game.is_next_move_free is True
+
+    game.exchange_tiles([0], payment=payment)
+
+    assert alice.sunstones == 2
+    assert alice.halfstones == 2
+    assert game._turn_placements == 1
+    assert game.is_next_move_free is False
+
+
+def test_exchange_after_placement_requires_payment_and_leaves_state_unchanged():
+    game = _placed_exchange_game()
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.exchange_tiles([0])
+    assert snapshot(game) == before
+
+
+@pytest.mark.parametrize(
+    ("payment", "sunstones", "halfstones", "expected_sunstones", "expected_halfstones"),
+    [
+        (Payment.SUNSTONE, 2, 3, 1, 3),
+        (Payment.HALFSTONES, 2, 2, 2, 0),
+    ],
+)
+def test_paid_exchange_deducts_payment(
+    payment, sunstones, halfstones, expected_sunstones, expected_halfstones
+):
+    game = _placed_exchange_game(sunstones=sunstones, halfstones=halfstones)
+
+    game.exchange_tiles([0], payment=payment)
+
+    assert game.current_player.sunstones == expected_sunstones
+    assert game.current_player.halfstones == expected_halfstones
+    assert game._turn_placements == 2
+
+
+def test_exchange_consumes_granted_free_move_without_deduction():
+    game = _placed_exchange_game(sunstones=2, halfstones=2)
+    game.grant_free_move()
+
+    game.exchange_tiles([0])
+
+    assert game.current_player.sunstones == 2
+    assert game.current_player.halfstones == 2
+    assert game._free_moves == 0
+    assert game._turn_placements == 2
+
+
+def test_repeat_exchange_is_charged_again():
+    game = _placed_exchange_game(sunstones=2, halfstones=2)
+
+    game.exchange_tiles([0], payment=Payment.SUNSTONE)
+    assert game.current_player.sunstones == 1
+    game.exchange_tiles([0], payment=Payment.SUNSTONE)
+    assert game.current_player.sunstones == 0
+    assert game._turn_placements == 3
+
+
+def test_second_exchange_requires_payment_and_leaves_state_unchanged():
+    game = _exchange_game(
+        [RED_BIRD, RED_TURTLE],
+        [NAVY_TURTLE, YELLOW_BIRD, TEAL_BIRD],
+        rng=FixedShuffleRandom(),
+    )
+    game.exchange_tiles([0])
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.exchange_tiles([1])
+    assert snapshot(game) == before
+
+
+def test_placement_after_exchange_requires_payment():
+    alice = Player(
+        "Alice",
+        pool=[NAVY_TURTLE, YELLOW_BIRD],
+        rack=[WIND_TILE, RED_BIRD],
+        sunstones=2,
+        halfstones=2,
+    )
+    game = Game(Board(), [alice, Player("Bob")], 0, rng=FixedShuffleRandom())
+    game.exchange_tiles([0])
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.place_tile(0, (4, 4))
+    assert snapshot(game) == before
+    assert game.place_tile(0, (4, 4), payment=Payment.SUNSTONE) == Award(0, 0)
+    assert alice.sunstones == 1
+
+
+@pytest.mark.parametrize(
+    ("payment", "sunstones", "halfstones"),
+    [(Payment.SUNSTONE, 0, 2), (Payment.HALFSTONES, 2, 1)],
+)
+def test_exchange_unaffordable_payment_raises_and_leaves_state_unchanged(
+    payment, sunstones, halfstones
+):
+    game = _placed_exchange_game(sunstones=sunstones, halfstones=halfstones)
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.exchange_tiles([0], payment=payment)
+    assert snapshot(game) == before
+
+
+@pytest.mark.parametrize("payment", ["sunstone", 1, object()])
+def test_exchange_rejects_bad_payment_type_even_when_free(payment):
+    alice = Player("Alice", pool=[NAVY_TURTLE, YELLOW_BIRD], rack=[RED_BIRD, NAVY_BIRD])
+    game = Game(Board(), [alice, Player("Bob")], 0, rng=FixedShuffleRandom())
+    before = snapshot(game)
+    with pytest.raises(TypeError):
+        game.exchange_tiles([0], payment=payment)
+    assert snapshot(game) == before
+
+
+def test_exchange_bad_payment_preserves_grants_and_turn_counter():
+    game = _exchange_validation_game()
+    before = snapshot(game)
+    with pytest.raises(TypeError):
+        game.exchange_tiles([0], payment="sunstone")
+    assert snapshot(game) == before
+
+
+def _exchange_validation_game():
+    alice = Player(
+        "Alice",
+        pool=[YELLOW_TURTLE, PURPLE_BIRD],
+        rack=[RED_BIRD, RED_TURTLE, NAVY_BIRD, NAVY_TURTLE],
+        sunstones=2,
+        halfstones=2,
+    )
+    game = Game(Board(), [alice, Player("Bob")], 0, rng=FixedShuffleRandom())
+    game.exchange_tiles([0])
+    game.grant_free_move()
+    assert game._turn_placements == 1
+    assert game._free_moves == 1
+    return game
+
+
+@pytest.mark.parametrize(
+    "indices",
+    [
+        range(1),
+        {0},
+        {0: 0},
+        (i for i in range(1)),
+        "0",
+        0,
+        None,
+        b"\x00",
+    ],
+)
+def test_exchange_rejects_non_list_or_tuple_indices(indices):
+    game = _exchange_validation_game()
+    before = snapshot(game)
+    with pytest.raises(TypeError):
+        game.exchange_tiles(indices)
+    assert snapshot(game) == before
+
+
+@pytest.mark.parametrize(
+    "indices",
+    [[True], [False], [1.0], ["0"], [None], [[0]], [0, True], (0, "1")],
+)
+def test_exchange_rejects_non_int_or_bool_elements(indices):
+    game = _exchange_validation_game()
+    before = snapshot(game)
+    with pytest.raises(TypeError):
+        game.exchange_tiles(indices)
+    assert snapshot(game) == before
+
+
+@pytest.mark.parametrize(
+    "indices",
+    [[], (), [0, 0], (1, 1), [-1], [4], [0, 5], [0, 1, 2]],
+)
+def test_exchange_rejects_invalid_selections_unchanged(indices):
+    game = _exchange_validation_game()
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.exchange_tiles(indices)
+    assert snapshot(game) == before
+
+
+def test_exchange_rejects_selection_larger_than_empty_pool():
+    alice = Player("Alice", pool=[], rack=[RED_BIRD, NAVY_BIRD])
+    game = Game(Board(), [alice, Player("Bob")], 0, rng=FixedShuffleRandom())
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.exchange_tiles([0])
+    assert snapshot(game) == before
+
+
+def test_exchange_raises_game_over_before_other_validation():
+    alice = Player("Alice", pool=[], rack=[RED_BIRD])
+    game = Game(Board(), [alice, Player("Bob")], 0, rng=FixedShuffleRandom())
+    game.place_tile(0, (4, 4))
+    assert game.game_over is True
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.exchange_tiles("bad", payment="sunstone")
+    with pytest.raises(ValueError):
+        game.exchange_tiles([0])
     assert snapshot(game) == before
