@@ -88,6 +88,10 @@ class BoardProtocol(Protocol):
 
     def can_place(self, tile: Tile, pos: tuple[int, int]) -> bool: ...
 
+    def can_shift(
+        self, source: tuple[int, int], dest: tuple[int, int]
+    ) -> bool: ...
+
 
 class PlayerProtocol(Protocol):
     name: str
@@ -109,6 +113,7 @@ class GameProtocol(Protocol):
     outcome: OutcomeProtocol | None
     is_next_move_free: bool
     free_moves_remaining: int
+    wind_buyback_cost: int
 
     def place_tile(
         self,
@@ -127,10 +132,23 @@ class GameProtocol(Protocol):
 
     def available_payments(self) -> tuple[Payment, ...]: ...
 
+    def play_wind_tile(
+        self,
+        index: int,
+        source: tuple[int, int],
+        dest: tuple[int, int],
+        payment: Payment | None = None,
+    ) -> None: ...
+
+    def buy_back_wind(self) -> None: ...
+
+    def can_buy_back_wind(self) -> bool: ...
+
 
 class PanelAction(Enum):
     END_TURN = auto()
     EXCHANGE = auto()
+    BUY_WIND = auto()
     CONFIRM = auto()
     CANCEL = auto()
     PAY_SUNSTONE = auto()
@@ -154,6 +172,13 @@ class PendingPlacement:
 @dataclass(frozen=True)
 class PendingExchange:
     indices: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class PendingWindAction:
+    index: int
+    source: tuple[int, int]
+    dest: tuple[int, int]
 
 
 class Screen:
@@ -622,13 +647,27 @@ class GameScreen(Screen):
     def _validate_game_payload(payload: object | None) -> None:
         if payload is None:
             return
-        for method in ("place_tile", "end_turn", "exchange_tiles", "available_payments"):
+        for method in (
+            "place_tile",
+            "end_turn",
+            "exchange_tiles",
+            "available_payments",
+            "play_wind_tile",
+            "buy_back_wind",
+            "can_buy_back_wind",
+        ):
             if not callable(getattr(payload, method, None)):
                 raise TypeError(f"game payload must provide a callable {method}")
         board = getattr(payload, "board", None)
         if board is None:
             raise TypeError("game payload must provide a board")
-        for method in ("tile_at", "is_sun_square", "is_moon_square", "can_place"):
+        for method in (
+            "tile_at",
+            "is_sun_square",
+            "is_moon_square",
+            "can_place",
+            "can_shift",
+        ):
             if not callable(getattr(board, method, None)):
                 raise TypeError(f"game payload board must provide {method}()")
         for attr in ("game_over", "is_next_move_free"):
@@ -637,6 +676,9 @@ class GameScreen(Screen):
         free_moves = getattr(payload, "free_moves_remaining", None)
         if isinstance(free_moves, bool) or not isinstance(free_moves, int):
             raise TypeError("game payload free_moves_remaining must be an int")
+        buyback_cost = getattr(payload, "wind_buyback_cost", None)
+        if isinstance(buyback_cost, bool) or not isinstance(buyback_cost, int):
+            raise TypeError("game payload wind_buyback_cost must be an int")
         players = getattr(payload, "players", None)
         if not isinstance(players, Sequence):
             raise TypeError("game payload players must be a Sequence")
@@ -671,7 +713,11 @@ class GameScreen(Screen):
         self._feedback_time = 0.0
         self.exchange_mode = False
         self.exchange_selection: set[int] = set()
-        self.pending_action: PendingPlacement | PendingExchange | None = None
+        self.pending_action: (
+            PendingPlacement | PendingExchange | PendingWindAction | None
+        ) = None
+        self.wind_index: int | None = None
+        self.wind_source: tuple[int, int] | None = None
 
     def _winner(self) -> PlayerProtocol | None:
         game = self.game
@@ -693,6 +739,22 @@ class GameScreen(Screen):
     def _clear_feedback(self) -> None:
         self._feedback_text = ""
         self._feedback_time = 0.0
+
+    def _enter_wind_mode(self, slot: int) -> None:
+        self.wind_index = slot
+        self.wind_source = None
+        self.selected_index = slot
+        self.dragging = False
+        self._pressed_was_selected = False
+        self._clear_feedback()
+
+    def _select_colour_tile(self, slot: int) -> None:
+        self.wind_index = None
+        self.wind_source = None
+        self._clear_feedback()
+        self._pressed_was_selected = self.selected_index == slot
+        self.selected_index = slot
+        self.dragging = True
 
     def _clear_selection(self) -> None:
         self.selected_index = None
@@ -789,9 +851,50 @@ class GameScreen(Screen):
                 return index
         return None
 
+    def _orthogonal_neighbors(
+        self, pos: tuple[int, int]
+    ) -> list[tuple[int, int]]:
+        row, col = pos
+        neighbors = []
+        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            nr, nc = row + dr, col + dc
+            if 0 <= nr < BOARD_DIMENSION and 0 <= nc < BOARD_DIMENSION:
+                neighbors.append((nr, nc))
+        return neighbors
+
+    def _wind_candidate_sources(self) -> set[tuple[int, int]]:
+        game = self.game
+        sources: set[tuple[int, int]] = set()
+        if game is None:
+            return sources
+        for row in range(BOARD_DIMENSION):
+            for col in range(BOARD_DIMENSION):
+                pos = (row, col)
+                tile = game.board.tile_at(pos)
+                if tile is None or tile.is_wind:
+                    continue
+                if any(
+                    game.board.can_shift(pos, dest)
+                    for dest in self._orthogonal_neighbors(pos)
+                ):
+                    sources.add(pos)
+        return sources
+
+    def _wind_legal_destinations(
+        self, source: tuple[int, int]
+    ) -> set[tuple[int, int]]:
+        game = self.game
+        if game is None:
+            return set()
+        return {
+            dest
+            for dest in self._orthogonal_neighbors(source)
+            if game.board.can_shift(source, dest)
+        }
+
     def handle_event(self, event: pygame.event.Event) -> None:
         if event.type == pygame.WINDOWFOCUSLOST:
-            self._clear_selection()
+            self._cancel()
             return
         game = self.game
         if game is None or game.game_over:
@@ -823,19 +926,38 @@ class GameScreen(Screen):
                 return
             slot = self._slot_at(event.pos)
             if slot is not None:
-                if game.current_player.rack[slot].is_wind:
-                    self._set_feedback("Wind tiles cannot be placed.")
+                rack = game.current_player.rack
+                if self.wind_index is not None:
+                    if rack[slot].is_wind:
+                        if slot == self.wind_index:
+                            self._cancel()
+                        else:
+                            self._enter_wind_mode(slot)
+                    else:
+                        self._select_colour_tile(slot)
                     return
-                self._clear_feedback()
-                self._pressed_was_selected = self.selected_index == slot
-                self.selected_index = slot
-                self.dragging = True
+                if rack[slot].is_wind:
+                    if not self._wind_candidate_sources() or (
+                        not game.is_next_move_free
+                        and not game.available_payments()
+                    ):
+                        self._set_feedback("No legal wind shift.")
+                        return
+                    self._enter_wind_mode(slot)
+                    return
+                self._select_colour_tile(slot)
                 return
             cell = self._board_cell_at(event.pos)
+            if self.wind_index is not None:
+                if cell is not None:
+                    self._handle_wind_board_press(cell)
+                return
             if cell is not None and self.selected_index is not None:
                 self._attempt_placement(cell)
         elif event.type == pygame.MOUSEBUTTONUP:
             if event.button != 1 or not self.dragging:
+                return
+            if self.wind_index is not None:
                 return
             if self.pending_action is not None or self.exchange_mode:
                 return
@@ -858,9 +980,50 @@ class GameScreen(Screen):
 
     def _cancel(self) -> None:
         self.pending_action = None
+        self.wind_index = None
+        self.wind_source = None
         self.exchange_mode = False
         self.exchange_selection.clear()
         self._clear_selection()
+
+    def _handle_wind_board_press(self, cell: tuple[int, int]) -> None:
+        game = self.game
+        if game is None:
+            return
+        if self.wind_source is None:
+            if cell in self._wind_candidate_sources():
+                self.wind_source = cell
+                self._clear_feedback()
+            return
+        if cell == self.wind_source:
+            self.wind_source = None
+            self._clear_feedback()
+            return
+        if cell in self._wind_candidate_sources():
+            self.wind_source = cell
+            self._clear_feedback()
+            return
+        if cell in self._wind_legal_destinations(self.wind_source):
+            self._complete_wind_pick(cell)
+            return
+        self._set_feedback("Illegal shift.")
+
+    def _complete_wind_pick(self, dest: tuple[int, int]) -> None:
+        game = self.game
+        if game is None or self.wind_index is None or self.wind_source is None:
+            return
+        index = self.wind_index
+        source = self.wind_source
+        if not game.is_next_move_free:
+            self.pending_action = PendingWindAction(index, source, dest)
+            self._clear_feedback()
+            return
+        try:
+            game.play_wind_tile(index, source, dest)
+        except ValueError as error:
+            self._set_feedback(str(error) or "Illegal shift.")
+            return
+        self._cancel()
 
     def _panel_button_rects(self, layout: Layout) -> list[pygame.Rect]:
         panel = layout.panel_rect
@@ -881,6 +1044,11 @@ class GameScreen(Screen):
     def _panel_controls(self, layout: Layout) -> list[PanelControl]:
         rects = self._panel_button_rects(layout)
         game = self.game
+        buy_label = (
+            "Buy Wind"
+            if game is None
+            else f"Buy Wind ({game.wind_buyback_cost})"
+        )
         if game is None or game.game_over:
             return [
                 PanelControl(
@@ -888,6 +1056,9 @@ class GameScreen(Screen):
                 ),
                 PanelControl(
                     rects[1], "Exchange", False, PanelAction.EXCHANGE
+                ),
+                PanelControl(
+                    rects[2], buy_label, False, PanelAction.BUY_WIND
                 ),
             ]
         player = game.current_player
@@ -906,6 +1077,10 @@ class GameScreen(Screen):
                     PanelAction.PAY_HALFSTONES,
                 ),
                 PanelControl(rects[2], "Cancel", True, PanelAction.CANCEL),
+            ]
+        if self.wind_index is not None:
+            return [
+                PanelControl(rects[0], "Cancel", True, PanelAction.CANCEL)
             ]
         if self.exchange_mode:
             return [
@@ -930,6 +1105,12 @@ class GameScreen(Screen):
             PanelControl(
                 rects[1], "Exchange", exchange_enabled, PanelAction.EXCHANGE
             ),
+            PanelControl(
+                rects[2],
+                buy_label,
+                game.can_buy_back_wind(),
+                PanelAction.BUY_WIND,
+            ),
         ]
 
     def _handle_panel_press(self, pos: tuple[int, int]) -> bool:
@@ -947,6 +1128,8 @@ class GameScreen(Screen):
             self._clear_selection()
             self.exchange_mode = True
             self.exchange_selection.clear()
+        elif action is PanelAction.BUY_WIND:
+            self._buy_back_wind()
         elif action is PanelAction.CONFIRM:
             self._confirm_exchange()
         elif action is PanelAction.CANCEL:
@@ -968,6 +1151,17 @@ class GameScreen(Screen):
             self._set_feedback(str(error) or "Cannot end turn.")
             return
         self._clear_selection()
+
+    def _buy_back_wind(self) -> None:
+        game = self.game
+        if game is None:
+            return
+        try:
+            game.buy_back_wind()
+        except ValueError as error:
+            self._set_feedback(str(error) or "Cannot buy back wind.")
+            return
+        self._clear_feedback()
 
     def _handle_exchange_press(self, pos: tuple[int, int]) -> None:
         slot = self._slot_at(pos)
@@ -1024,10 +1218,22 @@ class GameScreen(Screen):
                 game.place_tile(pending.index, pending.cell, payment)
             elif isinstance(pending, PendingExchange):
                 game.exchange_tiles(pending.indices, payment)
+            elif isinstance(pending, PendingWindAction):
+                game.play_wind_tile(
+                    pending.index,
+                    pending.source,
+                    pending.dest,
+                    payment,
+                )
             else:
                 raise TypeError(f"unknown pending action: {pending!r}")
         except ValueError as error:
-            self._set_feedback(str(error) or "Illegal move.")
+            fallback = (
+                "Illegal shift."
+                if isinstance(pending, PendingWindAction)
+                else "Illegal move."
+            )
+            self._set_feedback(str(error) or fallback)
             return
         self._cancel()
 
@@ -1056,16 +1262,31 @@ class GameScreen(Screen):
         board_rect = layout.board_rect
         col_edges, row_edges = self._board_edges(board_rect)
         game = self.game
-        selected_tile = self._selected_tile()
+        wind_mode = game is not None and self.wind_index is not None
+        selected_tile = None if wind_mode else self._selected_tile()
         legal_cells: set[tuple[int, int]] = set()
-        if game is not None and selected_tile is not None:
-            for row in range(BOARD_DIMENSION):
-                for col in range(BOARD_DIMENSION):
-                    pos = (row, col)
-                    if game.board.tile_at(pos) is None and game.board.can_place(
-                        selected_tile, pos
-                    ):
-                        legal_cells.add(pos)
+        preview_tile: Tile | None = None
+        preview_cells: set[tuple[int, int]] = set()
+        if game is not None:
+            if wind_mode:
+                if self.wind_source is None:
+                    legal_cells = self._wind_candidate_sources()
+                else:
+                    destinations = self._wind_legal_destinations(
+                        self.wind_source
+                    )
+                    legal_cells = {self.wind_source} | destinations
+                    preview_tile = game.board.tile_at(self.wind_source)
+                    preview_cells = destinations
+            elif selected_tile is not None:
+                for row in range(BOARD_DIMENSION):
+                    for col in range(BOARD_DIMENSION):
+                        pos = (row, col)
+                        if (
+                            game.board.tile_at(pos) is None
+                            and game.board.can_place(selected_tile, pos)
+                        ):
+                            legal_cells.add(pos)
         hover_cell = (
             self._board_cell_at(self._hover_pos)
             if self._hover_pos is not None
@@ -1099,7 +1320,13 @@ class GameScreen(Screen):
                 if image is not None:
                     scaled = self._scaled(image, cell.size)
                     surface.blit(scaled, cell.topleft)
-                if (
+                if hover_cell == pos and pos in preview_cells:
+                    if preview_tile is not None:
+                        preview = self._scaled(
+                            self.assets.tile(preview_tile), cell.size
+                        )
+                        surface.blit(preview, cell.topleft)
+                elif (
                     selected_tile is not None
                     and hover_cell == pos
                     and pos in legal_cells
