@@ -1025,7 +1025,7 @@ class GameScreen(Screen):
             elif isinstance(pending, PendingExchange):
                 game.exchange_tiles(pending.indices, payment)
             else:
-                raise AssertionError(f"unknown pending action: {pending!r}")
+                raise TypeError(f"unknown pending action: {pending!r}")
         except ValueError as error:
             self._set_feedback(str(error) or "Illegal move.")
             return
