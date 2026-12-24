@@ -1,8 +1,10 @@
 import ast
 import dataclasses
 import os
+import random
 import subprocess
 import sys
+from collections import Counter
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,7 +14,7 @@ import pytest
 
 from latice.assets import AssetLoader
 from latice.board import SUN_SQUARES, Board
-from latice.game import EndReason, Game, Outcome
+from latice.game import EndReason, Game, Outcome, Payment
 from latice.player import Player
 from latice.tiles import WIND_TILE, Color, Shape, Tile
 from latice.ui import app as app_module
@@ -50,9 +52,19 @@ class GameStub:
         self.game_over = False
         self.outcome = None
         self.is_next_move_free = True
+        self.free_moves_remaining = 0
 
     def place_tile(self, index, pos, payment=None):
         return None
+
+    def end_turn(self):
+        return None
+
+    def exchange_tiles(self, indices, payment=None):
+        return None
+
+    def available_payments(self):
+        return ()
 
 
 @pytest.mark.parametrize(
@@ -903,6 +915,18 @@ def make_invalid_payload(case):
         stub.place_tile = None
     elif case == "missing-is-next-move-free":
         del stub.is_next_move_free
+    elif case == "missing-end-turn":
+        stub.end_turn = None
+    elif case == "missing-exchange-tiles":
+        stub.exchange_tiles = None
+    elif case == "missing-available-payments":
+        stub.available_payments = None
+    elif case == "missing-free-moves-remaining":
+        del stub.free_moves_remaining
+    elif case == "free-moves-remaining-not-int":
+        stub.free_moves_remaining = "1"
+    elif case == "free-moves-remaining-bool":
+        stub.free_moves_remaining = True
     elif case == "game-over-not-bool":
         stub.game_over = "no"
     elif case == "players-not-iterable":
@@ -925,6 +949,12 @@ def make_invalid_payload(case):
         "outcome-winner-not-player",
         "missing-place-tile",
         "missing-is-next-move-free",
+        "missing-end-turn",
+        "missing-exchange-tiles",
+        "missing-available-payments",
+        "missing-free-moves-remaining",
+        "free-moves-remaining-not-int",
+        "free-moves-remaining-bool",
         "game-over-not-bool",
         "players-not-iterable",
         "players-generator",
@@ -2027,21 +2057,40 @@ def test_game_screen_draws_current_player_rack_in_order_with_empty_outlines(size
 
 
 PANEL_FONT_SIZES = (24, 22, 20, 18, 16, 14, 12, 10)
-BUTTON_LABELS = ("Place", "Exchange", "Wind", "Pass")
+STATUS_LINE_COUNT = 2
 BUTTON_HEIGHT = 40
-BUTTON_STACK_HEIGHT = 208
+BUTTON_ROWS = 3
+BUTTON_STACK_HEIGHT = BUTTON_ROWS * BUTTON_HEIGHT + (BUTTON_ROWS - 1) * 16
 
 
 def panel_inner_width(layout, theme):
     return layout.panel_rect.width - 2 * theme.gap
 
 
+def panel_button_rects(layout, theme):
+    inner_x = layout.panel_rect.x + theme.gap
+    inner_width = panel_inner_width(layout, theme)
+    stack_top = layout.panel_rect.bottom - BUTTON_STACK_HEIGHT
+    return [
+        pygame.Rect(
+            inner_x,
+            stack_top + index * (BUTTON_HEIGHT + theme.gap),
+            inner_width,
+            BUTTON_HEIGHT,
+        )
+        for index in range(BUTTON_ROWS)
+    ]
+
+
 def selected_panel_size(theme, layout, player_count):
-    area = (
-        layout.panel_rect.height - BUTTON_STACK_HEIGHT - theme.gap
-    )
     for size in PANEL_FONT_SIZES:
         linesize = theme.get_font(size).get_linesize()
+        area = (
+            layout.panel_rect.height
+            - BUTTON_STACK_HEIGHT
+            - STATUS_LINE_COUNT * linesize
+            - 2 * theme.gap
+        )
         required = (
             player_count * (4 * linesize)
             + (player_count - 1) * theme.gap
@@ -2068,42 +2117,87 @@ def player_block_rects(layout, theme, player_count, font_size):
     ]
 
 
-def button_rects(layout, theme):
+def status_line_rects(layout, theme, player_count):
+    font_size = selected_panel_size(theme, layout, player_count)
+    linesize = theme.get_font(font_size).get_linesize()
+    stack_top = layout.panel_rect.bottom - BUTTON_STACK_HEIGHT
+    status_bottom = stack_top - theme.gap
+    top = status_bottom - STATUS_LINE_COUNT * linesize
     inner_x = layout.panel_rect.x + theme.gap
     inner_width = panel_inner_width(layout, theme)
-    stack_top = layout.panel_rect.bottom - BUTTON_STACK_HEIGHT
     return [
-        pygame.Rect(
-            inner_x,
-            stack_top + index * (BUTTON_HEIGHT + theme.gap),
-            inner_width,
-            BUTTON_HEIGHT,
-        )
-        for index in range(4)
+        pygame.Rect(inner_x, top + index * linesize, inner_width, linesize)
+        for index in range(STATUS_LINE_COUNT)
     ]
 
 
-def expected_button_surface(label_text, theme, size):
+def fit_test_text(font, text, max_width):
+    if not text or max_width <= 0:
+        return ""
+    if font.size(text)[0] <= max_width:
+        return text
+    low, high = 0, len(text)
+    while low < high:
+        mid = (low + high + 1) // 2
+        if font.size(text[:mid])[0] <= max_width:
+            low = mid
+        else:
+            high = mid - 1
+    return text[:low]
+
+
+def expected_button_surface(label_text, theme, size, enabled=True):
     surface = pygame.Surface(size)
     surface.fill(theme.background)
-    pygame.draw.rect(
-        surface,
-        theme.disabled,
-        surface.get_rect(),
-        width=2,
-    )
-    label = theme.get_font(24).render(label_text, True, theme.disabled)
-    surface.blit(label, label.get_rect(center=surface.get_rect().center))
+    color = theme.text if enabled else theme.disabled
+    pygame.draw.rect(surface, color, surface.get_rect(), width=2)
+    font = theme.get_font(24)
+    fitted = fit_test_text(font, label_text, size[0] - 8)
+    if fitted:
+        label = font.render(fitted, True, color)
+        surface.blit(label, label.get_rect(center=surface.get_rect().center))
     return surface
 
 
-def assert_buttons_drawn(surface, theme, layout):
-    for label_text, button in zip(
-        BUTTON_LABELS, button_rects(layout, theme)
+def assert_panel_buttons_drawn(surface, theme, layout, controls):
+    for (label_text, enabled), button in zip(
+        controls, panel_button_rects(layout, theme)
     ):
-        expected = expected_button_surface(label_text, theme, button.size)
+        expected = expected_button_surface(
+            label_text, theme, button.size, enabled=enabled
+        )
         assert pygame.image.tobytes(
             surface.subsurface(button), "RGB"
+        ) == pygame.image.tobytes(expected, "RGB")
+
+
+def expected_status_line_surface(
+    text, theme, layout, player_count, width, height
+):
+    surface = pygame.Surface((width, height))
+    surface.fill(theme.background)
+    if text:
+        font_size = selected_panel_size(theme, layout, player_count)
+        font = theme.get_font(font_size)
+        fitted = fit_test_text(font, text, width - 4)
+        if fitted:
+            rendered = font.render(fitted, True, theme.text)
+            surface.blit(
+                rendered,
+                (4, height // 2 - rendered.get_height() // 2),
+            )
+    return surface
+
+
+def assert_status_lines(surface, theme, layout, player_count, texts):
+    for text, rect in zip(
+        texts, status_line_rects(layout, theme, player_count)
+    ):
+        expected = expected_status_line_surface(
+            text, theme, layout, player_count, rect.width, rect.height
+        )
+        assert pygame.image.tobytes(
+            surface.subsurface(rect), "RGB"
         ) == pygame.image.tobytes(expected, "RGB")
 
 
@@ -2260,8 +2354,20 @@ def test_game_screen_draws_panel_blocks_for_players(size, player_count):
             expected.subsurface(expected_inner), "RGB"
         )
     assert_accent_blocks(surface, blocks, theme, accent_index=0)
-    buttons = button_rects(layout, theme)
-    assert blocks[-1].bottom <= buttons[0].top - theme.gap
+    status_lines = status_line_rects(layout, theme, player_count)
+    buttons = panel_button_rects(layout, theme)
+    assert blocks[-1].bottom <= status_lines[0].top - theme.gap
+    assert status_lines[-1].bottom <= buttons[0].top - theme.gap
+    assert panel.contains(blocks[-1])
+    assert panel.contains(status_lines[0])
+    assert panel.contains(status_lines[-1])
+    for button in buttons:
+        assert button.bottom <= panel.bottom
+        assert button.left >= panel.left
+        assert button.right <= panel.right
+    assert_status_lines(
+        surface, theme, layout, player_count, ["Next move: Free", ""]
+    )
 
 
 def test_game_screen_accent_block_outline_leaves_interior_unchanged():
@@ -2328,7 +2434,7 @@ def test_game_screen_selects_panel_font_24_and_16_for_four_players():
 @pytest.mark.parametrize(
     "size", [(800, 600), (1200, 800), (1600, 1000)]
 )
-def test_game_screen_draws_disabled_buttons_in_bottom_stack(size):
+def test_game_screen_draws_enabled_normal_buttons_in_fixed_area(size):
     screen, theme, _assets, _switches = make_render_screen()
     game = make_panel_game(2)
     screen.enter(game)
@@ -2337,7 +2443,9 @@ def test_game_screen_draws_disabled_buttons_in_bottom_stack(size):
 
     screen.draw(surface, layout)
 
-    assert_buttons_drawn(surface, theme, layout)
+    assert_panel_buttons_drawn(
+        surface, theme, layout, [("End Turn", True), ("Exchange", True)]
+    )
 
 
 class OutcomeNoneGame:
@@ -2348,9 +2456,19 @@ class OutcomeNoneGame:
         self.game_over = True
         self.outcome = None
         self.is_next_move_free = False
+        self.free_moves_remaining = 0
 
     def place_tile(self, index, pos, payment=None):
         return None
+
+    def end_turn(self):
+        return None
+
+    def exchange_tiles(self, indices, payment=None):
+        return None
+
+    def available_payments(self):
+        return ()
 
 
 def test_game_screen_game_over_without_winner_draws_game_over_status_and_no_accent():
@@ -2366,7 +2484,9 @@ def test_game_screen_game_over_without_winner_draws_game_over_status_and_no_acce
     assert_status_text(surface, theme, layout, "Game over")
     blocks = player_block_rects(layout, theme, 3, 24)
     assert_accent_blocks(surface, blocks, theme)
-    assert_buttons_drawn(surface, theme, layout)
+    assert_panel_buttons_drawn(
+        surface, theme, layout, [("End Turn", False), ("Exchange", False)]
+    )
 
 
 def test_game_screen_game_over_with_missing_outcome_draws_game_over_status():
@@ -2416,7 +2536,9 @@ def test_game_screen_game_over_winner_status_accent_and_rack_and_buttons():
     assert surface.get_at(cell.center)[:3] == scaled_center(
         assets.tile(Tile(Color.RED, Shape.FLOWER)), cell, theme.background
     )
-    assert_buttons_drawn(surface, theme, layout)
+    assert_panel_buttons_drawn(
+        surface, theme, layout, [("End Turn", False), ("Exchange", False)]
+    )
 
 
 def test_game_screen_game_over_winner_not_in_players_has_no_accent():
@@ -2476,8 +2598,10 @@ def test_game_screen_draws_no_game_state(size):
     assert surface.get_at((panel.right - 1, panel.bottom - 1))[:3] == (
         theme.text
     )
-    buttons = button_rects(layout, theme)
-    assert_buttons_drawn(surface, theme, layout)
+    buttons = panel_button_rects(layout, theme)
+    assert_panel_buttons_drawn(
+        surface, theme, layout, [("End Turn", False), ("Exchange", False)]
+    )
     blank = pygame.Rect(
         panel.x + theme.gap,
         panel.y + 2,
@@ -3115,7 +3239,7 @@ def test_game_screen_board_press_with_nothing_selected_is_silent():
     assert_status_text(surface, theme, layout, "Alice's turn")
 
 
-def test_game_screen_paid_move_on_board_legal_cell_shows_payment_feedback():
+def test_game_screen_paid_move_on_board_legal_cell_holds_pending_payment():
     first = Tile(Color.YELLOW, Shape.FEATHER)
     second = Tile(Color.YELLOW, Shape.TURTLE)
     game = make_placement_game(
@@ -3136,11 +3260,23 @@ def test_game_screen_paid_move_on_board_legal_cell_shows_payment_feedback():
     surface = pygame.Surface(layout.window_size)
     screen.draw(surface, layout)
 
+    assert screen.pending_action == ("placement", (0, (4, 5)))
     assert screen.selected_index == 0
     assert screen.dragging is False
     assert place_calls == []
     assert snapshot_game(game) == before
-    assert_status_text(surface, theme, layout, "Extra move requires payment.")
+    assert_status_text(surface, theme, layout, "Alice's turn")
+    player = game.current_player
+    assert_panel_buttons_drawn(
+        surface,
+        theme,
+        layout,
+        [
+            (f"1 Sunstone (have {player.sunstones})", False),
+            (f"2 Halfstones (have {player.halfstones})", False),
+            ("Cancel", True),
+        ],
+    )
 
 
 class RaisingPlacementGame:
@@ -3151,12 +3287,22 @@ class RaisingPlacementGame:
         self.game_over = False
         self.outcome = None
         self.is_next_move_free = True
+        self.free_moves_remaining = 0
         self.message = message
         self.calls = []
 
     def place_tile(self, index, pos, payment=None):
         self.calls.append((index, pos, payment))
         raise ValueError(self.message)
+
+    def end_turn(self):
+        return None
+
+    def exchange_tiles(self, indices, payment=None):
+        return None
+
+    def available_payments(self):
+        return ()
 
 
 @pytest.mark.parametrize(
@@ -3669,3 +3815,652 @@ def test_game_screen_left_press_during_drag_and_outside_keeps_state():
     assert place_calls == []
     assert snapshot_game(game) == before
     assert screen.selected_index == 0
+
+
+def make_fresh_exchange_game(rack_tiles=None, pool_tiles=None):
+    if rack_tiles is None:
+        rack_tiles = [
+            Tile(Color.YELLOW, Shape.FEATHER),
+            Tile(Color.NAVY, Shape.TURTLE),
+            WIND_TILE,
+        ]
+    if pool_tiles is None:
+        pool_tiles = [
+            Tile(Color.RED, Shape.FLOWER),
+            Tile(Color.GREEN, Shape.BIRD),
+            Tile(Color.TEAL, Shape.GECKO),
+            Tile(Color.PURPLE, Shape.BIRD),
+        ]
+    players = [
+        make_player("Alice", rack=rack_tiles, pool=pool_tiles),
+        make_player("Bob"),
+    ]
+    return Game(Board(), players, 0)
+
+
+def make_second_placement_game(sunstones=0, halfstones=0):
+    first = Tile(Color.YELLOW, Shape.FEATHER)
+    second = Tile(Color.YELLOW, Shape.TURTLE)
+    game = make_placement_game(
+        rack_tiles=[first, second],
+        pool_tiles=[Tile(Color.RED, Shape.FLOWER)],
+    )
+    game.place_tile(0, (4, 4))
+    player = game.current_player
+    player.sunstones = sunstones
+    player.halfstones = halfstones
+    return game
+
+
+def make_second_exchange_game(sunstones=0, halfstones=0):
+    tiles = [
+        Tile(Color.YELLOW, Shape.FEATHER),
+        Tile(Color.NAVY, Shape.TURTLE),
+        Tile(Color.RED, Shape.BIRD),
+    ]
+    pool_tiles = [
+        Tile(Color.RED, Shape.FLOWER),
+        Tile(Color.GREEN, Shape.BIRD),
+        Tile(Color.TEAL, Shape.GECKO),
+        Tile(Color.PURPLE, Shape.BIRD),
+    ]
+    player = make_player(
+        "Alice",
+        rack=tiles,
+        pool=pool_tiles,
+        sunstones=sunstones,
+        halfstones=halfstones,
+    )
+    game = Game(
+        Board(), [player, make_player("Bob")], 0, rng=random.Random(7)
+    )
+    game.exchange_tiles([0])
+    player.sunstones = sunstones
+    player.halfstones = halfstones
+    return game
+
+
+def spy_exchange_tiles(game):
+    calls = []
+    original = game.exchange_tiles
+
+    def exchange_tiles(indices, payment=None):
+        calls.append((indices, payment))
+        return original(indices, payment)
+
+    game.exchange_tiles = exchange_tiles
+    return calls
+
+
+def test_game_screen_end_turn_button_rotates_refills_rack_and_clears_selection():
+    board = Board()
+    board.seed((4, 4), Tile(Color.RED, Shape.BIRD))
+    alice_tile = Tile(Color.YELLOW, Shape.FEATHER)
+    pool_tiles = [
+        Tile(Color.RED, Shape.FLOWER),
+        Tile(Color.NAVY, Shape.TURTLE),
+        Tile(Color.GREEN, Shape.BIRD),
+        Tile(Color.TEAL, Shape.GECKO),
+    ]
+    bob_tile = Tile(Color.NAVY, Shape.BIRD)
+    alice = make_player(
+        "Alice",
+        rack=[alice_tile],
+        pool=pool_tiles,
+        sunstones=5,
+        halfstones=5,
+    )
+    bob = make_player("Bob", rack=[bob_tile])
+    game = Game(board, [alice, bob], 0)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    occupied_cell = cell_rect(layout, 4, 4)
+    end_turn_button = panel_button_rects(layout, theme)[0]
+    old_pool = list(alice.pool)
+
+    click_slot(screen, slot)
+    click(screen, occupied_cell.center)
+    assert screen.selected_index == 0
+    assert screen._feedback_text == "Illegal placement."
+
+    click_center(screen, end_turn_button)
+
+    assert game.current_player is bob
+    assert alice.pool == []
+    assert alice.rack == [alice_tile] + list(reversed(old_pool))
+    assert alice.sunstones == 3
+    assert alice.halfstones == 5
+    assert screen.selected_index is None
+    assert screen.dragging is False
+    assert screen._feedback_text == ""
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_status_text(surface, theme, layout, "Bob's turn")
+    assert_status_lines(
+        surface, theme, layout, 2, ["Next move: Free", ""]
+    )
+
+
+def test_game_screen_exchange_mode_toggles_selects_wind_and_confirms():
+    game = make_fresh_exchange_game()
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slots = rack_slots(layout, theme.gap)
+    buttons = panel_button_rects(layout, theme)
+
+    click_slot(screen, slots[0])
+    assert screen.selected_index == 0
+    click_center(screen, buttons[1])
+    assert screen.exchange_mode is True
+    assert screen.exchange_selection == set()
+    assert screen.selected_index is None
+    assert screen.dragging is False
+
+    click(screen, slots[0].center)
+    assert screen.exchange_selection == {0}
+    click(screen, slots[0].center)
+    assert screen.exchange_selection == set()
+
+    before = snapshot_game(game)
+    click(screen, cell_rect(layout, 4, 4).center)
+    assert screen.exchange_selection == set()
+    assert snapshot_game(game) == before
+
+    for index in (0, 1, 2):
+        click(screen, slots[index].center)
+    assert screen.exchange_selection == {0, 1, 2}
+    assert screen.selected_index is None
+    assert screen.dragging is False
+
+    old_rack = list(game.current_player.rack)
+    old_pool = list(game.current_player.pool)
+    exchange_calls = spy_exchange_tiles(game)
+    click_center(screen, buttons[0])
+
+    assert exchange_calls == [((0, 1, 2), None)]
+    assert screen.exchange_mode is False
+    assert screen.exchange_selection == set()
+    assert game.current_player.rack == list(reversed(old_pool[-3:]))
+    assert Counter(game.current_player.pool) == Counter(
+        old_pool[:-3] + old_rack
+    )
+
+
+@pytest.mark.parametrize("cancel_method", ["button", "escape", "right"])
+def test_game_screen_exchange_cancel_exits_and_clears_selection(cancel_method):
+    game = make_fresh_exchange_game()
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slots = rack_slots(layout, theme.gap)
+    buttons = panel_button_rects(layout, theme)
+    click_center(screen, buttons[1])
+    click(screen, slots[0].center)
+    click(screen, slots[1].center)
+    assert screen.exchange_selection == {0, 1}
+    before = snapshot_game(game)
+
+    if cancel_method == "button":
+        click_center(screen, buttons[1])
+    elif cancel_method == "escape":
+        screen.handle_event(keydown(pygame.K_ESCAPE))
+    else:
+        click(screen, slots[0].center, button=3)
+
+    assert screen.exchange_mode is False
+    assert screen.exchange_selection == set()
+    assert screen.selected_index is None
+    assert screen.dragging is False
+    assert snapshot_game(game) == before
+
+
+def test_game_screen_exchange_selection_capped_at_pool_size():
+    rack_tiles = [
+        Tile(Color.YELLOW, Shape.FEATHER),
+        Tile(Color.NAVY, Shape.TURTLE),
+        WIND_TILE,
+        Tile(Color.RED, Shape.BIRD),
+    ]
+    pool_tiles = [
+        Tile(Color.GREEN, Shape.BIRD),
+        Tile(Color.TEAL, Shape.GECKO),
+    ]
+    game = make_fresh_exchange_game(
+        rack_tiles=rack_tiles, pool_tiles=pool_tiles
+    )
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slots = rack_slots(layout, theme.gap)
+    buttons = panel_button_rects(layout, theme)
+    click_center(screen, buttons[1])
+
+    for index in range(4):
+        click(screen, slots[index].center)
+    assert screen.exchange_selection == {0, 1}
+    assert screen._feedback_text == "Not enough tiles in pool."
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_status_text(surface, theme, layout, "Not enough tiles in pool.")
+    screen.update(2.0)
+    screen.draw(surface, layout)
+    assert_status_text(surface, theme, layout, "Alice's turn")
+
+    click(screen, slots[0].center)
+    assert screen.exchange_selection == {1}
+    click(screen, slots[2].center)
+    assert screen.exchange_selection == {1, 2}
+
+
+@pytest.mark.parametrize(
+    "case", ["empty-rack", "empty-pool", "unaffordable-paid"]
+)
+def test_game_screen_exchange_button_disabled(case):
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    if case == "empty-rack":
+        players = [
+            make_player("Alice", rack=[], pool=[tile]),
+            make_player("Bob"),
+        ]
+        game = Game(Board(), players, 0)
+    elif case == "empty-pool":
+        players = [
+            make_player("Alice", rack=[tile], pool=[]),
+            make_player("Bob"),
+        ]
+        game = Game(Board(), players, 0)
+    else:
+        game = make_second_placement_game(0, 0)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    buttons = panel_button_rects(layout, theme)
+    before = snapshot_game(game)
+
+    click_center(screen, buttons[1])
+
+    assert screen.exchange_mode is False
+    assert snapshot_game(game) == before
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_panel_buttons_drawn(
+        surface, theme, layout, [("End Turn", True), ("Exchange", False)]
+    )
+
+
+def test_game_screen_confirm_disabled_without_exchange_selection():
+    game = make_fresh_exchange_game()
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    buttons = panel_button_rects(layout, theme)
+    click_center(screen, buttons[1])
+    before = snapshot_game(game)
+
+    click_center(screen, buttons[0])
+
+    assert screen.exchange_mode is True
+    assert screen.exchange_selection == set()
+    assert snapshot_game(game) == before
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_panel_buttons_drawn(
+        surface, theme, layout, [("Confirm", False), ("Cancel", True)]
+    )
+
+
+@pytest.mark.parametrize(
+    ("payment_name", "expected_payment", "sunstones", "halfstones"),
+    [
+        ("sunstone", Payment.SUNSTONE, 1, 0),
+        ("halfstone", Payment.HALFSTONES, 0, 2),
+    ],
+)
+@pytest.mark.parametrize("mode", ["click", "drag"])
+def test_game_screen_paid_placement_with_each_payment(
+    payment_name, expected_payment, sunstones, halfstones, mode
+):
+    game = make_second_placement_game(sunstones, halfstones)
+    expected_game = make_second_placement_game(sunstones, halfstones)
+    place_calls = spy_place_tile(game)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    cell = cell_rect(layout, 4, 5)
+    buttons = panel_button_rects(layout, theme)
+
+    if mode == "click":
+        click_slot(screen, slot)
+        click(screen, cell.center)
+    else:
+        click(screen, slot.center)
+        motion(screen, cell.center)
+        release(screen, cell.center)
+    assert screen.pending_action == ("placement", (0, (4, 5)))
+    assert screen.dragging is False
+    assert place_calls == []
+
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    player = game.current_player
+    assert_panel_buttons_drawn(
+        surface,
+        theme,
+        layout,
+        [
+            (f"1 Sunstone (have {player.sunstones})", sunstones >= 1),
+            (f"2 Halfstones (have {player.halfstones})", halfstones >= 2),
+            ("Cancel", True),
+        ],
+    )
+
+    payment_row = 0 if payment_name == "sunstone" else 1
+    click_center(screen, buttons[payment_row])
+    expected_game.place_tile(0, (4, 5), payment=expected_payment)
+
+    assert place_calls == [(0, (4, 5), expected_payment)]
+    assert screen.pending_action is None
+    assert screen.selected_index is None
+    assert screen.exchange_mode is False
+    assert screen.exchange_selection == set()
+    assert snapshot_game(game) == snapshot_game(expected_game)
+
+
+@pytest.mark.parametrize(
+    ("payment_name", "expected_payment", "sunstones", "halfstones"),
+    [
+        ("sunstone", Payment.SUNSTONE, 1, 0),
+        ("halfstone", Payment.HALFSTONES, 0, 2),
+    ],
+)
+def test_game_screen_paid_exchange_with_each_payment(
+    payment_name, expected_payment, sunstones, halfstones
+):
+    game = make_second_exchange_game(sunstones, halfstones)
+    expected_game = make_second_exchange_game(sunstones, halfstones)
+    exchange_calls = spy_exchange_tiles(game)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    buttons = panel_button_rects(layout, theme)
+    slots = rack_slots(layout, theme.gap)
+
+    click_center(screen, buttons[1])
+    click(screen, slots[0].center)
+    click(screen, slots[1].center)
+    assert screen.exchange_selection == {0, 1}
+    click_center(screen, buttons[0])
+
+    assert screen.pending_action == ("exchange", (0, 1))
+    assert screen.exchange_selection == {0, 1}
+    assert exchange_calls == []
+
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    player = game.current_player
+    assert_panel_buttons_drawn(
+        surface,
+        theme,
+        layout,
+        [
+            (f"1 Sunstone (have {player.sunstones})", sunstones >= 1),
+            (f"2 Halfstones (have {player.halfstones})", halfstones >= 2),
+            ("Cancel", True),
+        ],
+    )
+
+    payment_row = 0 if payment_name == "sunstone" else 1
+    click_center(screen, buttons[payment_row])
+    expected_game.exchange_tiles((0, 1), payment=expected_payment)
+
+    assert exchange_calls == [((0, 1), expected_payment)]
+    assert screen.pending_action is None
+    assert screen.exchange_mode is False
+    assert screen.exchange_selection == set()
+    assert screen.selected_index is None
+    assert snapshot_game(game) == snapshot_game(expected_game)
+
+
+@pytest.mark.parametrize("cancel_method", ["button", "escape", "right"])
+def test_game_screen_payment_cancel_clears_placement_selection(cancel_method):
+    game = make_second_placement_game(1, 2)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    buttons = panel_button_rects(layout, theme)
+    click_slot(screen, slot)
+    click(screen, cell_rect(layout, 4, 5).center)
+    assert screen.pending_action == ("placement", (0, (4, 5)))
+    before = snapshot_game(game)
+
+    if cancel_method == "button":
+        click_center(screen, buttons[2])
+    elif cancel_method == "escape":
+        screen.handle_event(keydown(pygame.K_ESCAPE))
+    else:
+        click(screen, cell_rect(layout, 4, 4).center, button=3)
+
+    assert screen.pending_action is None
+    assert screen.selected_index is None
+    assert screen.dragging is False
+    assert screen.exchange_mode is False
+    assert screen.exchange_selection == set()
+    assert snapshot_game(game) == before
+    assert game.current_player.sunstones == 1
+    assert game.current_player.halfstones == 2
+
+
+@pytest.mark.parametrize("cancel_method", ["button", "escape", "right"])
+def test_game_screen_payment_cancel_clears_exchange_selection(cancel_method):
+    game = make_second_exchange_game(1, 2)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    buttons = panel_button_rects(layout, theme)
+    slots = rack_slots(layout, theme.gap)
+    click_center(screen, buttons[1])
+    click(screen, slots[0].center)
+    click(screen, slots[1].center)
+    click_center(screen, buttons[0])
+    assert screen.pending_action == ("exchange", (0, 1))
+    before = snapshot_game(game)
+
+    if cancel_method == "button":
+        click_center(screen, buttons[2])
+    elif cancel_method == "escape":
+        screen.handle_event(keydown(pygame.K_ESCAPE))
+    else:
+        click(screen, cell_rect(layout, 4, 4).center, button=3)
+
+    assert screen.pending_action is None
+    assert screen.exchange_mode is False
+    assert screen.exchange_selection == set()
+    assert screen.selected_index is None
+    assert snapshot_game(game) == before
+    assert game.current_player.sunstones == 1
+    assert game.current_player.halfstones == 2
+
+
+def test_game_screen_unaffordable_pending_payment_disables_choices():
+    game = make_second_placement_game(0, 1)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    buttons = panel_button_rects(layout, theme)
+    click_slot(screen, slot)
+    click(screen, cell_rect(layout, 4, 5).center)
+    assert screen.pending_action == ("placement", (0, (4, 5)))
+
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_panel_buttons_drawn(
+        surface,
+        theme,
+        layout,
+        [
+            ("1 Sunstone (have 0)", False),
+            ("2 Halfstones (have 1)", False),
+            ("Cancel", True),
+        ],
+    )
+    before = snapshot_game(game)
+    click_center(screen, buttons[0])
+    click_center(screen, buttons[1])
+    assert screen.pending_action == ("placement", (0, (4, 5)))
+    assert snapshot_game(game) == before
+    click(screen, slot.center)
+    release(screen, slot.center)
+    click(screen, cell_rect(layout, 4, 4).center)
+    assert screen.pending_action == ("placement", (0, (4, 5)))
+    assert screen.selected_index == 0
+    assert screen.dragging is False
+    assert snapshot_game(game) == before
+
+    click_center(screen, buttons[2])
+    assert screen.pending_action is None
+    assert screen.selected_index is None
+    assert screen.exchange_mode is False
+    assert screen.exchange_selection == set()
+    assert snapshot_game(game) == before
+
+
+def test_game_screen_status_lines_show_paid_and_free_moves():
+    free_game = make_panel_game(2)
+    free_game.grant_free_move()
+    free_game.grant_free_move()
+    screen, theme, _assets, _switches = make_render_screen()
+    screen.enter(free_game)
+    for size in [(800, 600), (1200, 800), (1600, 1000)]:
+        layout = compute_layout(size)
+        surface = pygame.Surface(size)
+        screen.draw(surface, layout)
+        assert_status_lines(
+            surface,
+            theme,
+            layout,
+            2,
+            ["Next move: Free", "Free moves: 2"],
+        )
+
+    paid_game = make_second_placement_game(0, 0)
+    screen.enter(paid_game)
+    for size in [(800, 600), (1200, 800), (1600, 1000)]:
+        layout = compute_layout(size)
+        surface = pygame.Surface(size)
+        screen.draw(surface, layout)
+        assert_status_lines(
+            surface, theme, layout, 2, ["Next move: Paid", ""]
+        )
+
+
+@pytest.mark.parametrize("finished", [False, True])
+def test_game_screen_inactive_panel_buttons_disabled_and_ignore_clicks(
+    finished,
+):
+    screen, theme, _assets, switches = make_render_screen()
+    game = None
+    if finished:
+        game = make_panel_game(2)
+        game._outcome = Outcome(game.players[0], EndReason.IMMEDIATE_WIN)
+        screen.enter(game)
+    else:
+        screen.enter(None)
+    layout = compute_layout((1200, 800))
+    surface = pygame.Surface((1200, 800))
+    screen.draw(surface, layout)
+    assert_panel_buttons_drawn(
+        surface, theme, layout, [("End Turn", False), ("Exchange", False)]
+    )
+    before = snapshot_game(game) if game is not None else None
+    buttons = panel_button_rects(layout, theme)
+
+    click_center(screen, buttons[0])
+    click_center(screen, buttons[1])
+
+    assert screen.pending_action is None
+    assert screen.exchange_mode is False
+    assert screen.exchange_selection == set()
+    if game is not None:
+        assert snapshot_game(game) == before
+    assert switches == []
+
+
+def test_game_screen_player_blocks_do_not_move_when_payment_is_pending():
+    game = make_second_placement_game(1, 0)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game, (800, 600))
+    baseline = pygame.Surface(layout.window_size)
+    screen.draw(baseline, layout)
+    slot = rack_slots(layout, theme.gap)[0]
+    click_slot(screen, slot)
+    click(screen, cell_rect(layout, 4, 5).center)
+    assert screen.pending_action is not None
+    pending = pygame.Surface(layout.window_size)
+    screen.draw(pending, layout)
+    font_size = selected_panel_size(theme, layout, 2)
+    blocks = player_block_rects(layout, theme, 2, font_size)
+    for block in blocks:
+        assert pygame.image.tobytes(
+            baseline.subsurface(block), "RGB"
+        ) == pygame.image.tobytes(pending.subsurface(block), "RGB")
+
+
+class RaisingPaidPlacementGame:
+    def __init__(self):
+        self.board = Board()
+        tile = Tile(Color.YELLOW, Shape.FEATHER)
+        self.current_player = make_player("Alice", rack=[tile], sunstones=1)
+        self.players = [self.current_player, make_player("Bob")]
+        self.game_over = False
+        self.outcome = None
+        self.is_next_move_free = False
+        self.free_moves_remaining = 0
+        self.calls = []
+
+    def place_tile(self, index, pos, payment=None):
+        self.calls.append((index, pos, payment))
+        raise ValueError("insufficient sunstones")
+
+    def end_turn(self):
+        return None
+
+    def exchange_tiles(self, indices, payment=None):
+        return None
+
+    def available_payments(self):
+        return (Payment.SUNSTONE,)
+
+
+def test_game_screen_rejected_payment_keeps_pending_state_and_feedback():
+    game = RaisingPaidPlacementGame()
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    buttons = panel_button_rects(layout, theme)
+    click_slot(screen, slot)
+    click(screen, cell_rect(layout, 4, 4).center)
+    assert screen.pending_action == ("placement", (0, (4, 4)))
+    before = snapshot_game(game)
+
+    click_center(screen, buttons[0])
+
+    assert game.calls == [(0, (4, 4), Payment.SUNSTONE)]
+    assert screen.pending_action == ("placement", (0, (4, 4)))
+    assert screen.selected_index == 0
+    assert screen.exchange_selection == set()
+    assert snapshot_game(game) == before
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_status_text(surface, theme, layout, "insufficient sunstones")
+    assert_panel_buttons_drawn(
+        surface,
+        theme,
+        layout,
+        [
+            ("1 Sunstone (have 1)", True),
+            ("2 Halfstones (have 0)", False),
+            ("Cancel", True),
+        ],
+    )
+
+    click_center(screen, buttons[2])
+    assert screen.pending_action is None
+    assert screen.selected_index is None
+    assert screen.exchange_mode is False
+    assert screen.exchange_selection == set()
+    assert snapshot_game(game) == before

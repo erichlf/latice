@@ -39,9 +39,10 @@ START_BUTTON_HEIGHT = 44
 ERROR_HEIGHT = 24
 ERROR_GAP = 32
 PANEL_FONT_SIZES = (24, 22, 20, 18, 16, 14, 12, 10)
-BUTTON_LABELS = ("Place", "Exchange", "Wind", "Pass")
 BUTTON_HEIGHT = 40
-BUTTON_STACK_HEIGHT = 208
+BUTTON_ROWS = 3
+BUTTON_STACK_HEIGHT = BUTTON_ROWS * BUTTON_HEIGHT + (BUTTON_ROWS - 1) * 16
+STATUS_LINE_COUNT = 2
 RACK_SLOT_COUNT = 5
 PLAYER_BLOCK_LINES = 4
 STONE_LINE_INDEX = PLAYER_BLOCK_LINES - 1
@@ -105,6 +106,7 @@ class GameProtocol(Protocol):
     game_over: bool
     outcome: OutcomeProtocol | None
     is_next_move_free: bool
+    free_moves_remaining: int
 
     def place_tile(
         self,
@@ -112,6 +114,16 @@ class GameProtocol(Protocol):
         pos: tuple[int, int],
         payment: Payment | None = None,
     ) -> object: ...
+
+    def end_turn(self) -> None: ...
+
+    def exchange_tiles(
+        self,
+        indices: Sequence[int],
+        payment: Payment | None = None,
+    ) -> None: ...
+
+    def available_payments(self) -> tuple[Payment, ...]: ...
 
 
 class Screen:
@@ -580,8 +592,9 @@ class GameScreen(Screen):
     def _validate_game_payload(payload: object | None) -> None:
         if payload is None:
             return
-        if not callable(getattr(payload, "place_tile", None)):
-            raise TypeError("game payload must provide a callable place_tile")
+        for method in ("place_tile", "end_turn", "exchange_tiles", "available_payments"):
+            if not callable(getattr(payload, method, None)):
+                raise TypeError(f"game payload must provide a callable {method}")
         board = getattr(payload, "board", None)
         if board is None:
             raise TypeError("game payload must provide a board")
@@ -591,6 +604,9 @@ class GameScreen(Screen):
         for attr in ("game_over", "is_next_move_free"):
             if not isinstance(getattr(payload, attr, None), bool):
                 raise TypeError(f"game payload {attr} must be a bool")
+        free_moves = getattr(payload, "free_moves_remaining", None)
+        if isinstance(free_moves, bool) or not isinstance(free_moves, int):
+            raise TypeError("game payload free_moves_remaining must be an int")
         players = getattr(payload, "players", None)
         if not isinstance(players, Sequence):
             raise TypeError("game payload players must be a Sequence")
@@ -623,6 +639,9 @@ class GameScreen(Screen):
         self._hover_pos: tuple[int, int] | None = None
         self._feedback_text = ""
         self._feedback_time = 0.0
+        self.exchange_mode = False
+        self.exchange_selection: set[int] = set()
+        self.pending_action: tuple[str, object] | None = None
 
     def _winner(self) -> PlayerProtocol | None:
         game = self.game
@@ -761,7 +780,16 @@ class GameScreen(Screen):
             if event.button == 3:
                 self._cancel()
                 return
-            if event.button != 1 or self.dragging:
+            if event.button != 1:
+                return
+            if self._handle_panel_press(event.pos):
+                return
+            if self.pending_action is not None:
+                return
+            if self.exchange_mode:
+                self._handle_exchange_press(event.pos)
+                return
+            if self.dragging:
                 return
             slot = self._slot_at(event.pos)
             if slot is not None:
@@ -778,6 +806,8 @@ class GameScreen(Screen):
                 self._attempt_placement(cell)
         elif event.type == pygame.MOUSEBUTTONUP:
             if event.button != 1 or not self.dragging:
+                return
+            if self.pending_action is not None or self.exchange_mode:
                 return
             self.dragging = False
             cell = self._board_cell_at(event.pos)
@@ -797,7 +827,175 @@ class GameScreen(Screen):
                 self._pressed_was_selected = False
 
     def _cancel(self) -> None:
+        self.pending_action = None
+        self.exchange_mode = False
+        self.exchange_selection.clear()
         self._clear_selection()
+
+    def _panel_button_rects(self, layout: Layout) -> list[pygame.Rect]:
+        panel = layout.panel_rect
+        inner_x = panel.x + self.theme.gap
+        inner_width = panel.width - 2 * self.theme.gap
+        stack_top = panel.bottom - BUTTON_STACK_HEIGHT
+        return [
+            pygame.Rect(
+                inner_x,
+                stack_top
+                + row * (BUTTON_HEIGHT + self.theme.gap),
+                inner_width,
+                BUTTON_HEIGHT,
+            )
+            for row in range(BUTTON_ROWS)
+        ]
+
+    def _panel_controls(
+        self, layout: Layout
+    ) -> list[tuple[pygame.Rect, str, bool, str]]:
+        rects = self._panel_button_rects(layout)
+        game = self.game
+        if game is None or game.game_over:
+            return [
+                (rects[0], "End Turn", False, "end_turn"),
+                (rects[1], "Exchange", False, "exchange"),
+            ]
+        player = game.current_player
+        if self.pending_action is not None:
+            return [
+                (
+                    rects[0],
+                    f"1 Sunstone (have {player.sunstones})",
+                    player.sunstones >= 1,
+                    "pay_sunstone",
+                ),
+                (
+                    rects[1],
+                    f"2 Halfstones (have {player.halfstones})",
+                    player.halfstones >= 2,
+                    "pay_halfstones",
+                ),
+                (rects[2], "Cancel", True, "cancel"),
+            ]
+        if self.exchange_mode:
+            return [
+                (
+                    rects[0],
+                    "Confirm",
+                    bool(self.exchange_selection),
+                    "confirm",
+                ),
+                (rects[1], "Cancel", True, "cancel"),
+            ]
+        exchange_enabled = (
+            bool(player.rack)
+            and bool(player.pool)
+            and (
+                game.is_next_move_free
+                or bool(game.available_payments())
+            )
+        )
+        return [
+            (rects[0], "End Turn", True, "end_turn"),
+            (rects[1], "Exchange", exchange_enabled, "exchange"),
+        ]
+
+    def _handle_panel_press(self, pos: tuple[int, int]) -> bool:
+        for rect, _label, enabled, action in self._panel_controls(
+            self._layout
+        ):
+            if rect.collidepoint(pos):
+                if enabled:
+                    self._run_panel_action(action)
+                return True
+        return False
+
+    def _run_panel_action(self, action: str) -> None:
+        if action == "end_turn":
+            self._end_turn()
+        elif action == "exchange":
+            self._clear_selection()
+            self.exchange_mode = True
+            self.exchange_selection.clear()
+        elif action == "confirm":
+            self._confirm_exchange()
+        elif action == "cancel":
+            self._cancel()
+        elif action == "pay_sunstone":
+            self._pay_pending("SUNSTONE")
+        elif action == "pay_halfstones":
+            self._pay_pending("HALFSTONES")
+
+    def _end_turn(self) -> None:
+        game = self.game
+        if game is None:
+            return
+        try:
+            game.end_turn()
+        except ValueError as error:
+            self._set_feedback(str(error) or "Cannot end turn.")
+            return
+        self._clear_selection()
+
+    def _handle_exchange_press(self, pos: tuple[int, int]) -> None:
+        slot = self._slot_at(pos)
+        if slot is None:
+            return
+        if slot in self.exchange_selection:
+            self.exchange_selection.remove(slot)
+            self._clear_feedback()
+            return
+        game = self.game
+        if game is None:
+            return
+        if len(self.exchange_selection) >= len(game.current_player.pool):
+            self._set_feedback("Not enough tiles in pool.")
+            return
+        self.exchange_selection.add(slot)
+        self._clear_feedback()
+
+    def _confirm_exchange(self) -> None:
+        game = self.game
+        if game is None or not self.exchange_selection:
+            return
+        indices = tuple(sorted(self.exchange_selection))
+        if not game.is_next_move_free:
+            self.pending_action = ("exchange", indices)
+            self.exchange_mode = False
+            self._clear_feedback()
+            return
+        try:
+            game.exchange_tiles(indices)
+        except ValueError as error:
+            self._set_feedback(str(error) or "Illegal exchange.")
+            return
+        self._cancel()
+
+    def _pay_pending(self, payment_name: str) -> None:
+        game = self.game
+        pending = self.pending_action
+        if game is None or pending is None:
+            return
+        payment = next(
+            (
+                candidate
+                for candidate in game.available_payments()
+                if candidate.name == payment_name
+            ),
+            None,
+        )
+        if payment is None:
+            self._set_feedback("Payment unavailable.")
+            return
+        kind, payload = pending
+        try:
+            if kind == "placement":
+                index, pos = payload
+                game.place_tile(index, pos, payment)
+            else:
+                game.exchange_tiles(payload, payment)
+        except ValueError as error:
+            self._set_feedback(str(error) or "Illegal move.")
+            return
+        self._cancel()
 
     def _attempt_placement(self, pos: tuple[int, int]) -> None:
         game = self.game
@@ -809,7 +1007,9 @@ class GameScreen(Screen):
             self._set_feedback("Illegal placement.")
             return
         if not game.is_next_move_free:
-            self._set_feedback("Extra move requires payment.")
+            self.pending_action = ("placement", (index, pos))
+            self.dragging = False
+            self._clear_feedback()
             return
         try:
             game.place_tile(index, pos)
@@ -898,7 +1098,7 @@ class GameScreen(Screen):
                 pygame.draw.rect(
                     surface, self.theme.text, slot, width=2
                 )
-            if index == self.selected_index:
+            if index == self.selected_index or index in self.exchange_selection:
                 pygame.draw.rect(
                     surface, self.theme.accent, slot, width=4
                 )
@@ -906,13 +1106,14 @@ class GameScreen(Screen):
     def _select_panel_font_size(
         self, layout: Layout, player_count: int
     ) -> int:
-        area = (
-            layout.panel_rect.height
-            - BUTTON_STACK_HEIGHT
-            - self.theme.gap
-        )
         for size in PANEL_FONT_SIZES:
             linesize = self.theme.get_font(size).get_linesize()
+            area = (
+                layout.panel_rect.height
+                - BUTTON_STACK_HEIGHT
+                - STATUS_LINE_COUNT * linesize
+                - 2 * self.theme.gap
+            )
             required = (
                 player_count * (PLAYER_BLOCK_LINES * linesize)
                 + (player_count - 1) * self.theme.gap
@@ -995,28 +1196,50 @@ class GameScreen(Screen):
             linesize,
         )
 
-    def _draw_buttons(
+    def _draw_status_lines(
         self,
         surface: pygame.Surface,
         layout: Layout,
-        inner_x: int,
-        inner_width: int,
+        font: pygame.font.Font,
+        linesize: int,
     ) -> None:
-        stack_top = layout.panel_rect.bottom - BUTTON_STACK_HEIGHT
+        game = self.game
+        if game is None or game.game_over:
+            return
+        panel = layout.panel_rect
+        inner_x = panel.x + self.theme.gap
+        inner_width = panel.width - 2 * self.theme.gap
+        stack_top = panel.bottom - BUTTON_STACK_HEIGHT
+        top = stack_top - self.theme.gap - STATUS_LINE_COUNT * linesize
+        texts = [
+            "Next move: Free"
+            if game.is_next_move_free
+            else "Next move: Paid",
+            (
+                f"Free moves: {game.free_moves_remaining}"
+                if game.free_moves_remaining > 0
+                else ""
+            ),
+        ]
+        for index, text in enumerate(texts):
+            rect = pygame.Rect(
+                inner_x, top + index * linesize, inner_width, linesize
+            )
+            self._blit_text(surface, font, text, self.theme.text, rect)
+
+    def _draw_buttons(self, surface: pygame.Surface, layout: Layout) -> None:
         font = self.theme.get_font(24)
-        for index, label_text in enumerate(BUTTON_LABELS):
-            button = pygame.Rect(
-                inner_x,
-                stack_top
-                + index * (BUTTON_HEIGHT + self.theme.gap),
-                inner_width,
-                BUTTON_HEIGHT,
-            )
-            pygame.draw.rect(
-                surface, self.theme.disabled, button, width=2
-            )
-            label = font.render(label_text, True, self.theme.disabled)
-            surface.blit(label, label.get_rect(center=button.center))
+        for button, label_text, enabled, _action in self._panel_controls(
+            layout
+        ):
+            color = self.theme.text if enabled else self.theme.disabled
+            pygame.draw.rect(surface, color, button, width=2)
+            fitted = self._fit_text(font, label_text, button.width - 8)
+            if fitted:
+                label = font.render(fitted, True, color)
+                surface.blit(
+                    label, label.get_rect(center=button.center)
+                )
 
     def _draw_panel(self, surface: pygame.Surface, layout: Layout) -> None:
         panel = layout.panel_rect
@@ -1049,7 +1272,8 @@ class GameScreen(Screen):
                 pygame.draw.rect(
                     surface, self.theme.accent, block, width=2
                 )
-        self._draw_buttons(surface, layout, inner_x, inner_width)
+        self._draw_status_lines(surface, layout, font, linesize)
+        self._draw_buttons(surface, layout)
 
     def draw(self, surface: pygame.Surface, layout: Layout) -> None:
         self._layout = layout

@@ -102,6 +102,10 @@ class Game:
         )
 
     @property
+    def free_moves_remaining(self) -> int:
+        return self._free_moves
+
+    @property
     def wind_discard_pile(self) -> list[Tile]:
         return list(self._wind_discard)
 
