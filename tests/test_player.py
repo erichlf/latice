@@ -1,36 +1,14 @@
 import random
 from collections import Counter
-from collections.abc import Sequence
 
 import pytest
+from support import CountingSequence
 
-from latice.player import Player, standard_setup
+from latice.player import Player, standard_setup, tournament_setup
 from latice.tiles import WIND_TILE, Color, Shape, Tile, build_deck
 
 RED_BIRD = Tile(Color.RED, Shape.BIRD)
 NAVY_TURTLE = Tile(Color.NAVY, Shape.TURTLE)
-
-
-class CountingSequence(Sequence):
-    def __init__(self, values):
-        self._values = list(values)
-        self.reads = 0
-        self.iterations = 0
-
-    def __len__(self):
-        return len(self._values)
-
-    def __getitem__(self, index):
-        self.reads += 1
-        return self._values[index]
-
-    def __iter__(self):
-        self.iterations += 1
-        if self.iterations > 1:
-            raise AssertionError("names iterated more than once")
-        for value in self._values:
-            self.reads += 1
-            yield value
 
 
 def _assignment_player():
@@ -381,3 +359,93 @@ def test_standard_setup_exact_duplicate_names_raise_value_error():
         standard_setup(["Alice", "Bob", "Alice"], random.Random(1))
     with pytest.raises(ValueError):
         standard_setup(["Alice", "Alice"], random.Random(1))
+
+
+@pytest.mark.parametrize(
+    ("player_count", "color_count", "wind_count", "remaining", "pool_size"),
+    [
+        (2, 36, 6, 42, 37),
+        (3, 24, 4, 28, 23),
+        (4, 18, 3, 21, 16),
+    ],
+)
+def test_tournament_setup_distributes_evenly(
+    player_count, color_count, wind_count, remaining, pool_size
+):
+    names = [f"Player {i}" for i in range(player_count)]
+    players = tournament_setup(names, random.Random(7))
+    assert [player.name for player in players] == names
+    for player in players:
+        tiles = player.pool + player.rack
+        assert sum(1 for tile in tiles if tile.is_wind) == wind_count
+        assert sum(1 for tile in tiles if not tile.is_wind) == color_count
+        assert len(player.rack) == 5
+        assert len(player.pool) == pool_size
+        assert player.remaining_tiles == remaining
+        assert player.sunstones == 0
+        assert player.halfstones == 0
+
+
+def test_tournament_setup_conserves_all_tiles():
+    players = tournament_setup(["Alice", "Bob", "Carol", "Dave"], random.Random(3))
+    dealt = Counter(tile for player in players for tile in player.pool + player.rack)
+    expected = Counter(build_deck())
+    assert sum(dealt.values()) == 84
+    assert dealt == expected
+    assert sum(1 for tile in dealt.elements() if tile.is_wind) == 12
+
+
+def test_tournament_setup_is_deterministic_for_same_seed():
+    names = ["Alice", "Bob", "Carol"]
+    first = tournament_setup(names, random.Random(42))
+    second = tournament_setup(names, random.Random(42))
+    assert first == second
+
+
+@pytest.mark.parametrize(
+    ("names", "error"),
+    [
+        (["Alice", ""], ValueError),
+        (["Alice", " Alice "], ValueError),
+        (["Alice", "Alice"], ValueError),
+        (["Alice", 42], TypeError),
+        ([42, 42], TypeError),
+    ],
+)
+def test_tournament_setup_failed_validation_does_not_advance_rng(names, error):
+    rng = random.Random(9)
+    before = rng.getstate()
+    with pytest.raises(error):
+        tournament_setup(names, rng)
+    assert rng.getstate() == before
+
+
+def test_tournament_setup_snapshots_names_once():
+    names = CountingSequence([" Alice ", "Bob"])
+    players = tournament_setup(names, random.Random(1))
+    assert names.iterations == 1
+    assert names.reads == 2
+    assert [player.name for player in players] == ["Alice", "Bob"]
+
+
+def test_tournament_setup_requires_rng():
+    with pytest.raises(TypeError):
+        tournament_setup(["Alice", "Bob"])
+
+
+@pytest.mark.parametrize("rng", [1, None, "seed", random])
+def test_tournament_setup_non_random_rng_raises_type_error(rng):
+    with pytest.raises(TypeError):
+        tournament_setup(["Alice", "Bob"], rng)
+
+
+@pytest.mark.parametrize("names", ["Alice", b"Alice", None, 42, iter(["Alice", "Bob"])])
+def test_tournament_setup_wrong_names_container_raises_type_error(names):
+    with pytest.raises(TypeError):
+        tournament_setup(names, random.Random(1))
+
+
+@pytest.mark.parametrize("names", [["Alice"], ["a", "b", "c", "d", "e"]])
+def test_tournament_setup_invalid_player_count_raises_value_error(names):
+    with pytest.raises(ValueError):
+        tournament_setup(names, random.Random(1))
