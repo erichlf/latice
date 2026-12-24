@@ -4,7 +4,7 @@ from collections import Counter
 import pytest
 from support import CountingSequence
 
-from latice.player import Player, standard_setup, tournament_setup
+from latice.player import Player, kiddie_setup, standard_setup, tournament_setup
 from latice.tiles import WIND_TILE, Color, Shape, Tile, build_deck
 
 RED_BIRD = Tile(Color.RED, Shape.BIRD)
@@ -449,3 +449,77 @@ def test_tournament_setup_wrong_names_container_raises_type_error(names):
 def test_tournament_setup_invalid_player_count_raises_value_error(names):
     with pytest.raises(ValueError):
         tournament_setup(names, random.Random(1))
+
+
+@pytest.mark.parametrize(
+    ("player_count", "remaining", "pool_size"),
+    [(2, 36, 31), (3, 24, 19), (4, 18, 13)],
+)
+def test_kiddie_setup_distributes_color_tiles_evenly(
+    player_count, remaining, pool_size
+):
+    names = [f"Player {i}" for i in range(player_count)]
+    players = kiddie_setup(names, random.Random(7))
+    assert [player.name for player in players] == names
+    for player in players:
+        tiles = player.pool + player.rack
+        assert len(tiles) == remaining
+        assert all(not tile.is_wind for tile in tiles)
+        assert len(player.rack) == 5
+        assert len(player.pool) == pool_size
+        assert player.remaining_tiles == remaining
+        assert player.sunstones == 0
+        assert player.halfstones == 0
+
+
+def test_kiddie_setup_conserves_all_color_tiles():
+    players = kiddie_setup(["Alice", "Bob", "Carol", "Dave"], random.Random(3))
+    dealt = Counter(tile for player in players for tile in player.pool + player.rack)
+    expected = Counter(tile for tile in build_deck() if not tile.is_wind)
+    assert sum(dealt.values()) == 72
+    assert dealt == expected
+
+
+def test_kiddie_setup_is_deterministic_for_same_seed():
+    names = ["Alice", "Bob", "Carol"]
+    first = kiddie_setup(names, random.Random(42))
+    second = kiddie_setup(names, random.Random(42))
+    assert first == second
+
+
+def test_kiddie_setup_requires_rng():
+    with pytest.raises(TypeError):
+        kiddie_setup(["Alice", "Bob"])
+
+
+@pytest.mark.parametrize("rng", [1, None, "seed", random])
+def test_kiddie_setup_non_random_rng_raises_type_error(rng):
+    with pytest.raises(TypeError):
+        kiddie_setup(["Alice", "Bob"], rng)
+
+
+@pytest.mark.parametrize(
+    ("names", "error"),
+    [
+        (["Alice", ""], ValueError),
+        (["Alice", " Alice "], ValueError),
+        (["Alice", "Alice"], ValueError),
+        (["Alice", 42], TypeError),
+        ([42, 42], TypeError),
+        (["Alice"], ValueError),
+    ],
+)
+def test_kiddie_setup_failed_validation_does_not_advance_rng(names, error):
+    rng = random.Random(9)
+    before = rng.getstate()
+    with pytest.raises(error):
+        kiddie_setup(names, rng)
+    assert rng.getstate() == before
+
+
+def test_kiddie_setup_snapshots_names_once():
+    names = CountingSequence([" Alice ", "Bob"])
+    players = kiddie_setup(names, random.Random(1))
+    assert names.iterations == 1
+    assert names.reads == 2
+    assert [player.name for player in players] == ["Alice", "Bob"]

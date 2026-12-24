@@ -3,7 +3,7 @@ from dataclasses import FrozenInstanceError
 import pytest
 
 from latice.board import Board
-from latice.scoring import Award, score_placement
+from latice.scoring import Award, ScoringMode, score_placement
 from latice.tiles import WIND_TILE, Color, Shape, Tile
 
 RED_BIRD = Tile(Color.RED, Shape.BIRD)
@@ -287,3 +287,71 @@ def test_nonmatching_occupied_neighbor_raises_value_error(neighbor):
     with pytest.raises(ValueError):
         score_placement(board, (4, 5))
     assert _snapshot(board, positions) == before
+
+
+@pytest.mark.parametrize(
+    ("match_count", "expected"),
+    [
+        (0, Award(0, 0)),
+        (1, Award(0, 1)),
+        (2, Award(1, 0)),
+        (3, Award(1, 0)),
+        (4, Award(1, 0)),
+    ],
+)
+def test_kiddie_interior_match_counts_off_sun_square(match_count, expected):
+    board = Board()
+    pos = (4, 5)
+    board.seed(pos, RED_BIRD)
+    for offset, tile in zip(
+        NEIGHBOR_OFFSETS[:match_count], [RED_TURTLE, NAVY_BIRD] * 2, strict=False
+    ):
+        board.seed((pos[0] + offset[0], pos[1] + offset[1]), tile)
+    assert score_placement(board, pos, mode=ScoringMode.KIDDIE) == expected
+
+
+@pytest.mark.parametrize(
+    ("match_count", "expected"),
+    [
+        (0, Award(1, 0)),
+        (1, Award(1, 1)),
+        (2, Award(2, 0)),
+        (3, Award(2, 0)),
+        (4, Award(2, 0)),
+    ],
+)
+def test_kiddie_sun_square_awards_at_every_match_count(match_count, expected):
+    board = Board()
+    pos = (1, 1)
+    board.seed(pos, RED_BIRD)
+    for offset, tile in zip(
+        NEIGHBOR_OFFSETS[:match_count], [RED_TURTLE, NAVY_BIRD] * 2, strict=False
+    ):
+        board.seed((pos[0] + offset[0], pos[1] + offset[1]), tile)
+    assert score_placement(board, pos, mode=ScoringMode.KIDDIE) == expected
+
+
+@pytest.mark.parametrize("mode", ["KIDDIE", "STANDARD", None, 0, object()])
+def test_non_scoring_mode_raises_type_error(mode):
+    board = Board()
+    board.seed((4, 5), RED_BIRD)
+    with pytest.raises(TypeError):
+        score_placement(board, (4, 5), mode=mode)
+
+
+@pytest.mark.parametrize("mode", [ScoringMode.STANDARD, ScoringMode.KIDDIE])
+def test_scoring_errors_apply_in_every_mode(mode):
+    empty_board = Board()
+    with pytest.raises(ValueError):
+        score_placement(empty_board, (4, 5), mode=mode)
+
+    wind_board = Board()
+    wind_board.seed((4, 5), WIND_TILE)
+    with pytest.raises(ValueError):
+        score_placement(wind_board, (4, 5), mode=mode)
+
+    mismatch_board = Board()
+    mismatch_board.seed((4, 5), RED_BIRD)
+    mismatch_board.seed((4, 4), NAVY_TURTLE)
+    with pytest.raises(ValueError):
+        score_placement(mismatch_board, (4, 5), mode=mode)

@@ -8,6 +8,7 @@ from latice.board import Board
 from latice.game import Game
 from latice.game_factory import SetupKind, create_game
 from latice.player import standard_setup
+from latice.scoring import ScoringMode
 from latice.tiles import build_deck
 
 FAST_START_COORDS = [
@@ -103,6 +104,7 @@ PRESET_TOTALS = {
 STARTING_STONES = {
     SetupKind.STANDARD: (0, 0),
     SetupKind.TOURNAMENT: (0, 0),
+    SetupKind.KIDDIE: (0, 0),
     SetupKind.FAST_START: (1, 0),
     SetupKind.SPIKE: (1, 1),
     SetupKind.ENDGAME: (2, 0),
@@ -122,6 +124,7 @@ def test_setup_kind_members():
     assert {member.name for member in SetupKind} == {
         "STANDARD",
         "TOURNAMENT",
+        "KIDDIE",
         "FAST_START",
         "SPIKE",
         "ENDGAME",
@@ -208,9 +211,14 @@ def test_every_setup_conserves_all_tiles(setup):
     board_tiles = _board_tiles(game.board)
     player_tiles = [tile for player in game.players for tile in player.rack + player.pool]
     dealt = Counter(board_tiles + player_tiles)
-    assert sum(dealt.values()) == 84
-    assert dealt == Counter(build_deck())
-    assert sum(1 for tile in dealt.elements() if tile.is_wind) == 12
+    if setup is SetupKind.KIDDIE:
+        assert sum(dealt.values()) == 72
+        assert dealt == Counter(tile for tile in build_deck() if not tile.is_wind)
+        assert sum(1 for tile in dealt.elements() if tile.is_wind) == 0
+    else:
+        assert sum(dealt.values()) == 84
+        assert dealt == Counter(build_deck())
+        assert sum(1 for tile in dealt.elements() if tile.is_wind) == 12
 
 
 @pytest.mark.parametrize("setup", [item[0] for item in PRESET_COORDS])
@@ -298,7 +306,9 @@ def test_preset_allows_legal_first_placement_without_payment(setup):
     assert candidate.board.tile_at(pos) is not None
 
 
-@pytest.mark.parametrize("setup", [SetupKind.STANDARD, SetupKind.TOURNAMENT])
+@pytest.mark.parametrize(
+    "setup", [SetupKind.STANDARD, SetupKind.TOURNAMENT, SetupKind.KIDDIE]
+)
 def test_empty_board_setups_are_opening_moves(setup):
     game = create_game(["Alice", "Bob"], 0, seed=4, setup=setup)
     assert game.is_opening_move
@@ -364,3 +374,41 @@ def test_preset_wind_tiles_are_only_in_player_racks_and_pools(setup):
     ]
     assert board_winds == []
     assert len(player_winds) == 12
+
+
+@pytest.mark.parametrize(
+    ("player_count", "remaining", "pool_size"),
+    [(2, 36, 31), (3, 24, 19), (4, 18, 13)],
+)
+def test_kiddie_create_game_deals_only_color_tiles_evenly(
+    player_count, remaining, pool_size
+):
+    names = [f"Player {i}" for i in range(player_count)]
+    game = create_game(names, 0, seed=9, setup=SetupKind.KIDDIE)
+    assert _board_tiles(game.board) == []
+    assert game.is_opening_move
+    assert [player.name for player in game.players] == names
+    for player in game.players:
+        tiles = player.pool + player.rack
+        assert len(tiles) == remaining
+        assert len(player.rack) == 5
+        assert len(player.pool) == pool_size
+        assert player.remaining_tiles == remaining
+        assert player.sunstones == 0
+        assert player.halfstones == 0
+        assert all(not tile.is_wind for tile in tiles)
+
+
+@pytest.mark.parametrize("setup", list(SetupKind))
+def test_create_game_selects_scoring_mode_by_setup(setup):
+    game = create_game(["Alice", "Bob"], 0, seed=1, setup=setup)
+    expected = ScoringMode.KIDDIE if setup is SetupKind.KIDDIE else ScoringMode.STANDARD
+    assert game._mode is expected
+
+
+@pytest.mark.parametrize(("player_count", "cost"), [(2, 3), (3, 3), (4, 2)])
+def test_kiddie_factory_game_wind_buyback_cost_and_empty_discard(player_count, cost):
+    names = [f"Player {i}" for i in range(player_count)]
+    game = create_game(names, 0, seed=9, setup=SetupKind.KIDDIE)
+    assert game.wind_buyback_cost == cost
+    assert game.wind_discard_pile == []

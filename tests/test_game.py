@@ -7,7 +7,7 @@ import pytest
 from latice.board import Board
 from latice.game import EndReason, Game, Outcome, Payment
 from latice.player import Player
-from latice.scoring import Award
+from latice.scoring import Award, ScoringMode
 from latice.tiles import WIND_TILE, Color, Shape, Tile
 
 RED_BIRD = Tile(Color.RED, Shape.BIRD)
@@ -1507,6 +1507,350 @@ def test_free_move_exchange_rng_failure_leaves_state_unchanged():
         game.exchange_tiles([0])
     assert rng.calls == 1
     assert snapshot(game) == before
+
+
+@pytest.mark.parametrize("mode", ["KIDDIE", None, 42, object()])
+def test_game_rejects_non_scoring_mode(mode):
+    with pytest.raises(TypeError):
+        Game(Board(), make_players(), 0, mode=mode)
+
+
+def test_kiddie_place_tile_uses_kiddie_awards():
+    board = Board()
+    board.seed((0, 1), RED_BIRD)
+    board.seed((1, 0), RED_TURTLE)
+    alice = Player("Alice", pool=[NAVY_BIRD], rack=[RED_BIRD])
+    game = Game(board, [alice, Player("Bob")], 0, mode=ScoringMode.KIDDIE)
+    assert game.place_tile(0, (1, 1)) == Award(2, 0)
+    assert game.board.tile_at((1, 1)) is RED_BIRD
+    assert alice.sunstones == 2
+    assert alice.halfstones == 0
+    assert alice.rack == []
+    assert alice.pool == [NAVY_BIRD]
+
+
+def test_kiddie_place_tile_one_match_awards_halfstone():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", pool=[NAVY_TURTLE], rack=[NAVY_BIRD])
+    game = Game(board, [alice, Player("Bob")], 0, mode=ScoringMode.KIDDIE)
+    assert game.place_tile(0, (4, 5)) == Award(0, 1)
+    assert alice.sunstones == 0
+    assert alice.halfstones == 1
+
+
+def _kiddie_placed_game():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice",
+        pool=[NAVY_TURTLE, YELLOW_BIRD],
+        rack=[NAVY_BIRD, NAVY_BIRD, NAVY_TURTLE],
+        sunstones=2,
+        halfstones=2,
+    )
+    game = Game(
+        board,
+        [alice, Player("Bob")],
+        0,
+        rng=FixedShuffleRandom(),
+        mode=ScoringMode.KIDDIE,
+    )
+    assert game.place_tile(0, (4, 5)) == Award(0, 1)
+    return game
+
+
+def _kiddie_exchanged_game():
+    alice = Player(
+        "Alice",
+        pool=[NAVY_TURTLE, YELLOW_BIRD, TEAL_BIRD],
+        rack=[RED_BIRD, RED_TURTLE],
+        sunstones=2,
+        halfstones=2,
+    )
+    bob = Player("Bob", pool=[NAVY_TURTLE], rack=[NAVY_TURTLE])
+    game = Game(
+        Board(),
+        [alice, bob],
+        0,
+        rng=FixedShuffleRandom(),
+        mode=ScoringMode.KIDDIE,
+    )
+    game.exchange_tiles([0])
+    return game
+
+
+@pytest.mark.parametrize("payment", [Payment.SUNSTONE, Payment.HALFSTONES])
+def test_kiddie_first_placement_ignores_payment(payment):
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice",
+        pool=[NAVY_TURTLE],
+        rack=[NAVY_BIRD],
+        sunstones=2,
+        halfstones=2,
+    )
+    game = Game(board, [alice, Player("Bob")], 0, mode=ScoringMode.KIDDIE)
+    assert game.place_tile(0, (4, 5), payment=payment) == Award(0, 1)
+    assert alice.sunstones == 2
+    assert alice.halfstones == 3
+
+
+@pytest.mark.parametrize("payment", ["sunstone", 1, object()])
+def test_kiddie_invalid_payment_type_raises_type_error(payment):
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice",
+        pool=[NAVY_TURTLE],
+        rack=[NAVY_BIRD],
+        sunstones=2,
+        halfstones=2,
+    )
+    game = Game(board, [alice, Player("Bob")], 0, mode=ScoringMode.KIDDIE)
+    before = snapshot(game)
+    with pytest.raises(TypeError):
+        game.place_tile(0, (4, 5), payment=payment)
+    assert snapshot(game) == before
+
+
+def test_kiddie_invalid_payment_type_precedes_one_move_check():
+    game = _kiddie_placed_game()
+    before = snapshot(game)
+    with pytest.raises(TypeError):
+        game.place_tile(0, (4, 6), payment="sunstone")
+    assert snapshot(game) == before
+
+
+@pytest.mark.parametrize("payment", [None, Payment.SUNSTONE, Payment.HALFSTONES])
+def test_kiddie_second_placement_raises_and_changes_nothing(payment):
+    game = _kiddie_placed_game()
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.place_tile(0, (4, 6), payment=payment)
+    assert snapshot(game) == before
+
+
+@pytest.mark.parametrize("payment", [None, Payment.SUNSTONE, Payment.HALFSTONES])
+def test_kiddie_exchange_after_placement_raises_and_changes_nothing(payment):
+    game = _kiddie_placed_game()
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.exchange_tiles([0], payment=payment)
+    assert snapshot(game) == before
+
+
+@pytest.mark.parametrize("payment", [None, Payment.SUNSTONE, Payment.HALFSTONES])
+def test_kiddie_exchange_counts_as_turn_move_and_end_turn_advances(payment):
+    rng = FixedShuffleRandom()
+    alice = Player(
+        "Alice",
+        pool=[NAVY_TURTLE, YELLOW_BIRD, TEAL_BIRD],
+        rack=[RED_BIRD, RED_TURTLE],
+        sunstones=2,
+        halfstones=2,
+    )
+    bob = Player("Bob", pool=[NAVY_TURTLE], rack=[NAVY_TURTLE])
+    game = Game(Board(), [alice, bob], 0, rng=rng, mode=ScoringMode.KIDDIE)
+    assert game.is_next_move_free is True
+    game.exchange_tiles([0], payment=payment)
+    assert alice.rack == [RED_TURTLE, TEAL_BIRD]
+    assert alice.pool == [NAVY_TURTLE, YELLOW_BIRD, RED_BIRD]
+    assert alice.sunstones == 2
+    assert alice.halfstones == 2
+    assert rng.calls == 1
+    assert game._turn_placements == 1
+    assert game.is_next_move_free is False
+    assert game.current_player is alice
+    game.end_turn()
+    assert game.current_player is bob
+    assert game.outcome is None
+    assert game._turn_placements == 0
+    assert alice.rack == [
+        RED_TURTLE,
+        TEAL_BIRD,
+        RED_BIRD,
+        YELLOW_BIRD,
+        NAVY_TURTLE,
+    ]
+    assert alice.pool == []
+
+
+@pytest.mark.parametrize("payment", [None, Payment.SUNSTONE, Payment.HALFSTONES])
+def test_kiddie_second_exchange_raises_and_changes_nothing(payment):
+    game = _kiddie_exchanged_game()
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.exchange_tiles([0], payment=payment)
+    assert snapshot(game) == before
+
+
+def test_kiddie_placement_after_exchange_raises_and_changes_nothing():
+    game = _kiddie_exchanged_game()
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.place_tile(0, (4, 4))
+    assert snapshot(game) == before
+
+
+def _kiddie_wind_game():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice",
+        pool=[NAVY_TURTLE],
+        rack=[WIND_TILE, RED_TURTLE],
+        sunstones=5,
+        halfstones=0,
+    )
+    game = Game(board, [alice, Player("Bob")], 0, mode=ScoringMode.KIDDIE)
+    game._wind_discard.append(WIND_TILE)
+    return game
+
+
+def test_kiddie_play_wind_tile_raises_and_changes_nothing():
+    game = _kiddie_wind_game()
+    assert game.board.can_shift((4, 4), (4, 5)) is True
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.play_wind_tile(0, (4, 4), (4, 5))
+    assert snapshot(game) == before
+
+
+def test_kiddie_buy_back_wind_raises_without_deduction_or_removal():
+    game = _kiddie_wind_game()
+    alice = game.current_player
+    assert alice.sunstones == 5
+    assert game.wind_discard_pile == [WIND_TILE]
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.buy_back_wind()
+    assert snapshot(game) == before
+    assert alice.sunstones == 5
+    assert game.wind_discard_pile == [WIND_TILE]
+
+
+def test_kiddie_can_buy_back_wind_is_false():
+    game = _kiddie_wind_game()
+    assert game.can_buy_back_wind() is False
+
+
+@pytest.mark.parametrize(
+    ("sunstones", "discard"),
+    [(0, []), (5, [WIND_TILE])],
+)
+def test_kiddie_has_legal_action_ignores_wind_shifts_and_buy_back(
+    sunstones, discard
+):
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", pool=[], rack=[WIND_TILE], sunstones=sunstones)
+    game = Game(board, [alice, Player("Bob")], 0, mode=ScoringMode.KIDDIE)
+    game._wind_discard.extend(discard)
+    assert game.board.can_shift((4, 4), (4, 5)) is True
+    assert game.has_legal_action(alice) is False
+
+
+def test_kiddie_has_legal_action_keeps_placement_and_exchange_checks():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    placeable = Player("Alice", rack=[RED_TURTLE])
+    placement_game = Game(
+        board, [placeable, Player("Bob")], 0, mode=ScoringMode.KIDDIE
+    )
+    assert placement_game.has_legal_action(placeable) is True
+
+    exchangeable = Player(
+        "Alice", pool=[RED_BIRD], rack=[NAVY_TURTLE] * 5
+    )
+    exchange_game = Game(
+        Board(), [exchangeable, Player("Bob")], 0, mode=ScoringMode.KIDDIE
+    )
+    assert exchange_game.has_legal_action(exchangeable) is True
+
+
+def test_kiddie_auxiliary_move_api():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice",
+        pool=[NAVY_TURTLE],
+        rack=[NAVY_BIRD, NAVY_BIRD],
+        sunstones=5,
+        halfstones=5,
+    )
+    game = Game(board, [alice, Player("Bob")], 0, mode=ScoringMode.KIDDIE)
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.grant_free_move()
+    assert snapshot(game) == before
+    assert game.free_moves_remaining == 0
+    assert game.is_next_move_free is True
+    assert game.available_payments() == ()
+    assert game.can_pay(Payment.SUNSTONE) is False
+    assert game.can_pay(Payment.HALFSTONES) is False
+    with pytest.raises(TypeError):
+        game.can_pay("sunstone")
+    assert game.place_tile(0, (4, 5)) == Award(0, 1)
+    assert game.free_moves_remaining == 0
+    assert game.is_next_move_free is False
+    assert game.available_payments() == ()
+    assert game.can_pay(Payment.SUNSTONE) is False
+
+
+def test_kiddie_immediate_win_on_last_placed_tile():
+    alice = Player("Alice", pool=[], rack=[RED_BIRD])
+    game = Game(Board(), [alice, Player("Bob")], 0, mode=ScoringMode.KIDDIE)
+    assert game.place_tile(0, (4, 4)) == Award(0, 0)
+    assert game.outcome == Outcome(alice, EndReason.IMMEDIATE_WIN)
+    assert game.game_over is True
+    assert game.is_next_move_free is False
+
+
+def test_kiddie_forced_pass_unique_fewest_remaining_wins():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", rack=[NAVY_TURTLE])
+    bob = Player("Bob", rack=[NAVY_TURTLE, NAVY_TURTLE])
+    game = Game(board, [alice, bob], 0, mode=ScoringMode.KIDDIE)
+    assert game.end_turn() is None
+    assert game.outcome == Outcome(alice, EndReason.FORCED_PASS)
+
+
+def test_kiddie_forced_pass_tie_gives_no_winner():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", rack=[NAVY_TURTLE])
+    bob = Player("Bob", rack=[NAVY_TURTLE])
+    game = Game(board, [alice, bob], 0, mode=ScoringMode.KIDDIE)
+    game.pass_turn()
+    assert game.outcome == Outcome(None, EndReason.FORCED_PASS)
+
+
+def test_kiddie_end_turn_caps_sunstones_and_keeps_halfstones():
+    board = Board()
+    board.seed((0, 1), RED_BIRD)
+    board.seed((1, 0), RED_TURTLE)
+    alice = Player("Alice", pool=[WIND_TILE], rack=[RED_BIRD], sunstones=2, halfstones=4)
+    bob = Player(
+        "Bob",
+        pool=[NAVY_TURTLE],
+        rack=[NAVY_TURTLE],
+        sunstones=5,
+        halfstones=5,
+    )
+    game = Game(board, [alice, bob], 0, mode=ScoringMode.KIDDIE)
+    assert game.place_tile(0, (1, 1)) == Award(2, 0)
+    assert alice.sunstones == 4
+    assert alice.halfstones == 4
+    game.end_turn()
+    assert game.current_player is bob
+    assert game.outcome is None
+    assert alice.sunstones == 3
+    assert alice.halfstones == 4
+    assert bob.sunstones == 3
+    assert bob.halfstones == 5
 
 
 def test_repeat_exchange_is_charged_again():
