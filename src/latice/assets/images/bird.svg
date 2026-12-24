@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <rect x="6" y="6" width="116" height="116" rx="18" fill="__TILE_COLOR__"/>
+  <path d="M 64 46 C 52 32 36 24 20 26 C 32 36 40 46 44 58 C 50 54 56 54 60 58 L 60 72 L 64 66 L 68 72 L 68 58 C 72 54 78 54 84 58 C 88 46 96 36 108 26 C 92 24 76 32 64 46 Z" transform="translate(0 16)" fill="__ICON_COLOR__"/>
+</svg>
