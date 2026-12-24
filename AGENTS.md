@@ -12,13 +12,13 @@ console script.
 Use uv for everything. `.python-version` pins Python 3.14 (`requires-python` is
 `>=3.12`), and `uv.lock` is committed.
 
-- `uv sync` installs dependencies locally; CI uses `uv sync --frozen`.
+- `uv sync` installs dependencies locally; CI uses `uv sync --locked`.
 - `uv run ruff check .` lints with line length 99 and ruff defaults.
 - `uv run pytest` runs the suite; run `uv run pytest tests/test_smoke.py` for
   just the smoke test.
 - `uv run latice` or `uv run python -m latice` opens the placeholder window.
 
-CI runs `uv sync --frozen`, `uv run ruff check .`, then `uv run pytest` on
+CI runs `uv sync --locked`, `uv run ruff check .`, then `uv run pytest` on
 Ubuntu with Python 3.14, so regenerate `uv.lock` when dependencies change.
 
 ## Gotchas

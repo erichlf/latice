@@ -13,32 +13,34 @@ class Player:
     sunstones: int = 0
     halfstones: int = 0
 
-    def __post_init__(self) -> None:
-        if not isinstance(self.name, str):
-            raise TypeError("name must be a str")
-        self.name = self.name.strip()
-        if not self.name:
-            raise ValueError("name must not be empty")
-        if not isinstance(self.pool, list):
-            raise TypeError("pool must be a list")
-        if not isinstance(self.rack, list):
-            raise TypeError("rack must be a list")
-        for tile in self.pool:
-            if not isinstance(tile, Tile):
-                raise TypeError("pool must contain only Tile objects")
-        for tile in self.rack:
-            if not isinstance(tile, Tile):
-                raise TypeError("rack must contain only Tile objects")
-        if len(self.rack) > 5:
-            raise ValueError("rack can hold at most five tiles")
-        for stone_name in ("sunstones", "halfstones"):
-            value = getattr(self, stone_name)
+    def __setattr__(self, attr: str, value: object) -> None:
+        if attr == "name":
+            if not isinstance(value, str):
+                raise TypeError("name must be a str")
+            stripped = value.strip()
+            if not stripped:
+                raise ValueError("name must not be empty")
+            object.__setattr__(self, attr, stripped)
+            return
+        if attr in ("pool", "rack"):
+            if not isinstance(value, list):
+                raise TypeError(f"{attr} must be a list")
+            snapshot = list(value)
+            for tile in snapshot:
+                if not isinstance(tile, Tile):
+                    raise TypeError(f"{attr} must contain only Tile objects")
+            if attr == "rack" and len(snapshot) > 5:
+                raise ValueError("rack can hold at most five tiles")
+            object.__setattr__(self, attr, snapshot)
+            return
+        if attr in ("sunstones", "halfstones"):
             if isinstance(value, bool) or not isinstance(value, int):
-                raise TypeError(f"{stone_name} must be an int")
+                raise TypeError(f"{attr} must be an int")
             if value < 0:
-                raise ValueError(f"{stone_name} must not be negative")
-        self.pool = list(self.pool)
-        self.rack = list(self.rack)
+                raise ValueError(f"{attr} must not be negative")
+            object.__setattr__(self, attr, value)
+            return
+        object.__setattr__(self, attr, value)
 
     @property
     def remaining_tiles(self) -> int:
@@ -50,17 +52,24 @@ def standard_setup(names: Sequence[str], rng: random.Random) -> list[Player]:
         raise TypeError("rng must be a random.Random instance")
     if isinstance(names, (str, bytes)) or not isinstance(names, Sequence):
         raise TypeError("names must be a sequence of strings")
-    player_count = len(names)
+    snapshot = tuple(names)
+    player_count = len(snapshot)
     if player_count not in (2, 3, 4):
         raise ValueError("player count must be 2, 3, or 4")
-    for i in range(player_count):
-        for j in range(i + 1, player_count):
-            if names[i] == names[j]:
-                raise ValueError("player names must be unique")
+    if not all(isinstance(name, str) for name in snapshot):
+        raise TypeError("names must contain only strings")
+    stripped_names: list[str] = []
+    for name in snapshot:
+        stripped = name.strip()
+        if not stripped:
+            raise ValueError("name must not be empty")
+        stripped_names.append(stripped)
+    if len(set(stripped_names)) != len(stripped_names):
+        raise ValueError("player names must be unique")
     deck = build_deck()
     shuffle(deck, rng)
     players = []
-    for index, name in enumerate(names):
+    for index, name in enumerate(stripped_names):
         dealt = deck[index::player_count]
         players.append(Player(name, dealt[5:], dealt[:5], sunstones=0, halfstones=0))
     return players

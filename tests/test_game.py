@@ -33,6 +33,18 @@ class FixedShuffleRandom(random.Random):
         self.calls += 1
 
 
+class MutatingRaisingRandom(random.Random):
+    def __init__(self):
+        super().__init__(0)
+        self.calls = 0
+
+    def shuffle(self, x):
+        self.calls += 1
+        x.reverse()
+        x.append(WIND_TILE)
+        raise RuntimeError("rng failed")
+
+
 def make_players(*names):
     return [Player(name) for name in (names or ("Alice", "Bob"))]
 
@@ -327,6 +339,8 @@ def _extra_placement_game(sunstones=2, halfstones=2):
 def test_extra_placement_sunstone_deducts_one():
     game = _extra_placement_game(sunstones=2, halfstones=3)
     assert game.place_tile(0, (3, 4), payment=Payment.SUNSTONE) == Award(0, 0)
+    assert game.board.tile_at((3, 4)) is NAVY_BIRD
+    assert game.current_player.rack == [RED_BIRD]
     assert game.current_player.sunstones == 1
     assert game.current_player.halfstones == 3
 
@@ -334,6 +348,8 @@ def test_extra_placement_sunstone_deducts_one():
 def test_extra_placement_halfstones_deduct_two():
     game = _extra_placement_game(sunstones=2, halfstones=3)
     assert game.place_tile(0, (3, 4), payment=Payment.HALFSTONES) == Award(0, 0)
+    assert game.board.tile_at((3, 4)) is NAVY_BIRD
+    assert game.current_player.rack == [RED_BIRD]
     assert game.current_player.sunstones == 2
     assert game.current_player.halfstones == 1
 
@@ -341,7 +357,11 @@ def test_extra_placement_halfstones_deduct_two():
 def test_third_placement_pays_again():
     game = _extra_placement_game(sunstones=2, halfstones=2)
     assert game.place_tile(0, (3, 4), payment=Payment.SUNSTONE) == Award(0, 0)
+    assert game.board.tile_at((3, 4)) is NAVY_BIRD
+    assert game.current_player.rack == [RED_BIRD]
     assert game.place_tile(0, (4, 6), payment=Payment.SUNSTONE) == Award(0, 0)
+    assert game.board.tile_at((4, 6)) is RED_BIRD
+    assert game.current_player.rack == []
     assert game.current_player.sunstones == 0
 
 
@@ -352,6 +372,8 @@ def test_extra_placement_missing_payment_raises_and_keeps_slot_open():
         game.place_tile(0, (3, 4))
     assert snapshot(game) == before
     assert game.place_tile(0, (3, 4), payment=Payment.SUNSTONE) == Award(0, 0)
+    assert game.board.tile_at((3, 4)) is NAVY_BIRD
+    assert game.current_player.rack == [RED_BIRD]
     assert game.current_player.sunstones == 1
 
 
@@ -362,6 +384,8 @@ def test_extra_placement_insufficient_halfstones_fails_without_deduction():
         game.place_tile(0, (3, 4), payment=Payment.HALFSTONES)
     assert snapshot(game) == before
     assert game.place_tile(0, (3, 4), payment=Payment.SUNSTONE) == Award(0, 0)
+    assert game.board.tile_at((3, 4)) is NAVY_BIRD
+    assert game.current_player.rack == [RED_BIRD]
     assert game.current_player.sunstones == 0
 
 
@@ -372,6 +396,8 @@ def test_extra_placement_insufficient_sunstone_fails_without_deduction():
         game.place_tile(0, (3, 4), payment=Payment.SUNSTONE)
     assert snapshot(game) == before
     assert game.place_tile(0, (3, 4), payment=Payment.HALFSTONES) == Award(0, 0)
+    assert game.board.tile_at((3, 4)) is NAVY_BIRD
+    assert game.current_player.rack == [RED_BIRD]
     assert game.current_player.halfstones == 0
 
 
@@ -382,6 +408,8 @@ def test_failed_illegal_extra_placement_leaves_slot_open():
         game.place_tile(1, (4, 5), payment=Payment.SUNSTONE)
     assert snapshot(game) == before
     assert game.place_tile(1, (4, 6), payment=Payment.SUNSTONE) == Award(0, 0)
+    assert game.board.tile_at((4, 6)) is RED_BIRD
+    assert game.current_player.rack == [NAVY_BIRD]
     assert game.current_player.sunstones == 1
 
 
@@ -402,6 +430,8 @@ def test_payment_on_first_placement_deducts_nothing(payment):
         0,
     )
     assert game.place_tile(0, (4, 4), payment=payment) == Award(0, 0)
+    assert game.board.tile_at((4, 4)) is RED_BIRD
+    assert game.current_player.rack == []
     assert game.current_player.sunstones == 2
     assert game.current_player.halfstones == 2
 
@@ -414,6 +444,8 @@ def test_first_placement_award_can_fund_later_placement():
     assert game.place_tile(0, (1, 1)) == Award(1, 0)
     assert game.current_player.sunstones == 1
     assert game.place_tile(0, (0, 1), payment=Payment.SUNSTONE) == Award(0, 0)
+    assert game.board.tile_at((0, 1)) is RED_BIRD
+    assert game.current_player.rack == []
     assert game.current_player.sunstones == 0
 
 
@@ -518,7 +550,7 @@ def test_has_legal_action_wind_without_legal_shift_on_full_board_is_false():
     assert game.has_legal_action(alice) is False
 
 
-def test_has_legal_action_buy_back_alone_does_not_count():
+def test_has_legal_action_buy_back_with_legal_shift_is_true():
     board = Board()
     board.seed((4, 4), RED_BIRD)
     alice = Player("Alice", pool=[NAVY_TURTLE], rack=[WIND_TILE, RED_TURTLE])
@@ -530,7 +562,100 @@ def test_has_legal_action_buy_back_alone_does_not_count():
     assert bob.rack == [] and bob.pool == []
     assert game.wind_discard_pile == [WIND_TILE]
     assert game.can_buy_back_wind() is True
-    assert game.has_legal_action(bob) is False
+    assert game.has_legal_action(bob) is True
+
+
+def test_has_legal_action_exchange_only_is_true():
+    alice = Player("Alice", pool=[WIND_TILE, WIND_TILE], rack=[WIND_TILE] * 4)
+    game = Game(Board(), [alice, Player("Bob")], 0)
+    assert game.has_legal_action(alice) is True
+
+
+def test_has_legal_action_empty_rack_with_placeable_pool_tile_is_true_and_unchanged():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", pool=[NAVY_TURTLE, RED_TURTLE], rack=[])
+    game = Game(board, [alice, Player("Bob")], 0)
+    before = snapshot(game)
+    assert game.has_legal_action(alice) is True
+    assert alice.rack == []
+    assert alice.pool == [NAVY_TURTLE, RED_TURTLE]
+    assert snapshot(game) == before
+
+
+def test_has_legal_action_buy_back_without_legal_shift_is_false():
+    board = Board()
+    for row in range(9):
+        for col in range(9):
+            if (row, col) not in ((0, 0), (0, 1)):
+                board.seed((row, col), RED_BIRD)
+    board.seed((0, 0), RED_BIRD)
+    alice = Player(
+        "Alice",
+        pool=[NAVY_TURTLE],
+        rack=[WIND_TILE, RED_TURTLE],
+        sunstones=3,
+    )
+    game = Game(board, [alice, Player("Bob")], 0)
+    assert game.play_wind_tile(0, (0, 0), (0, 1)) is None
+    game.place_tile(0, (0, 0))
+    assert game.board.tile_at((0, 0)) is RED_TURTLE
+    assert game.wind_discard_pile == [WIND_TILE]
+    assert game.can_buy_back_wind() is True
+    assert game.has_legal_action(alice) is False
+
+
+def test_has_legal_action_buy_back_with_insufficient_sunstones_is_false():
+    game = _wind_played_game(sunstones=2)
+    alice = game.current_player
+    assert game.wind_discard_pile == [WIND_TILE]
+    assert alice.sunstones == 2
+    assert game.has_legal_action(alice) is False
+
+
+def test_has_legal_action_without_discard_is_false():
+    alice = Player("Alice", pool=[], rack=[], sunstones=5)
+    game = Game(Board(), [alice, Player("Bob")], 0)
+    assert game.wind_discard_pile == []
+    assert game.has_legal_action(alice) is False
+
+
+def test_has_legal_action_buy_back_with_full_rack_is_false():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice",
+        pool=[NAVY_TURTLE],
+        rack=[WIND_TILE, NAVY_TURTLE, NAVY_TURTLE, NAVY_TURTLE, NAVY_TURTLE],
+        sunstones=5,
+    )
+    bob = Player("Bob", pool=[WIND_TILE], rack=[RED_BIRD])
+    game = Game(board, [alice, bob], 0)
+    assert game.play_wind_tile(0, (4, 4), (4, 5)) is None
+    game.end_turn()
+    assert game.current_player is bob
+    assert alice.rack == [NAVY_TURTLE] * 5
+    assert alice.pool == []
+    assert alice.sunstones == 3
+    assert game.wind_discard_pile == [WIND_TILE]
+    assert game.has_legal_action(alice) is False
+
+
+def test_end_turn_does_not_force_pass_while_other_passes_after_simulated_refill():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", rack=[NAVY_TURTLE])
+    bob = Player("Bob", pool=[RED_TURTLE], rack=[])
+    game = Game(board, [alice, bob], 0)
+    assert game.has_legal_action(alice) is False
+    assert game.has_legal_action(bob) is True
+    bob_before = (list(bob.rack), list(bob.pool))
+    assert game.end_turn() is None
+    assert game.outcome is None
+    assert game.current_player is bob
+    assert (bob.rack, bob.pool) == bob_before
+    assert alice.rack == [NAVY_TURTLE]
+    assert alice.pool == []
 
 
 def test_has_legal_action_shifts_do_not_count():
@@ -599,9 +724,9 @@ def test_turn_end_refill_empty_pool_leaves_rack(action):
 
 def test_rotation_wraps_from_last_player_to_first():
     players = [
-        Player("Alice", pool=[WIND_TILE], rack=[WIND_TILE]),
-        Player("Bob", pool=[WIND_TILE], rack=[WIND_TILE]),
-        Player("Carol", pool=[WIND_TILE], rack=[WIND_TILE]),
+        Player("Alice", pool=[RED_BIRD], rack=[RED_BIRD]),
+        Player("Bob", pool=[RED_BIRD], rack=[RED_BIRD]),
+        Player("Carol", pool=[RED_BIRD], rack=[RED_BIRD]),
     ]
     game = Game(Board(), players, 2)
     assert game.end_turn() is None
@@ -733,10 +858,16 @@ def test_grant_free_move_stacks_and_extra_placements_consume_grants():
     )
     game = Game(board, [alice, Player("Bob")], 0)
     assert game.place_tile(0, (4, 5)) == Award(0, 0)
+    assert game.board.tile_at((4, 5)) is NAVY_BIRD
+    assert game.current_player.rack == [NAVY_BIRD] * 4
     assert game.grant_free_move() is None
     assert game.grant_free_move() is None
     assert game.place_tile(0, (4, 6), payment=Payment.SUNSTONE) == Award(0, 0)
+    assert game.board.tile_at((4, 6)) is NAVY_BIRD
+    assert game.current_player.rack == [NAVY_BIRD] * 3
     assert game.place_tile(0, (4, 7), payment=Payment.HALFSTONES) == Award(0, 0)
+    assert game.board.tile_at((4, 7)) is NAVY_BIRD
+    assert game.current_player.rack == [NAVY_BIRD] * 2
     assert game.current_player.sunstones == 2
     assert game.current_player.halfstones == 2
     before = snapshot(game)
@@ -744,6 +875,8 @@ def test_grant_free_move_stacks_and_extra_placements_consume_grants():
         game.place_tile(0, (3, 7))
     assert snapshot(game) == before
     assert game.place_tile(0, (3, 7), payment=Payment.SUNSTONE) == Award(0, 0)
+    assert game.board.tile_at((3, 7)) is NAVY_BIRD
+    assert game.current_player.rack == [NAVY_BIRD]
     assert game.current_player.sunstones == 1
 
 
@@ -761,6 +894,8 @@ def test_grants_before_first_placement_stack_and_failures_preserve_them():
     assert game.grant_free_move() is None
     assert game.grant_free_move() is None
     assert game.place_tile(0, (4, 5), payment=Payment.SUNSTONE) == Award(0, 0)
+    assert game.board.tile_at((4, 5)) is NAVY_BIRD
+    assert alice.rack == [NAVY_BIRD] * 3
     assert alice.sunstones == 1
     before = snapshot(game)
     with pytest.raises(TypeError):
@@ -770,7 +905,11 @@ def test_grants_before_first_placement_stack_and_failures_preserve_them():
         game.place_tile(0, (6, 6))
     assert snapshot(game) == before
     assert game.place_tile(0, (4, 6), payment=Payment.SUNSTONE) == Award(0, 0)
+    assert game.board.tile_at((4, 6)) is NAVY_BIRD
+    assert alice.rack == [NAVY_BIRD] * 2
     assert game.place_tile(0, (4, 7), payment=Payment.HALFSTONES) == Award(0, 0)
+    assert game.board.tile_at((4, 7)) is NAVY_BIRD
+    assert alice.rack == [NAVY_BIRD]
     assert alice.sunstones == 1
     assert alice.halfstones == 2
     before = snapshot(game)
@@ -1017,8 +1156,14 @@ def test_mid_turn_sunstones_above_three_can_be_spent_before_clamp():
     )
     game = Game(board, [alice, Player("Bob")], 0)
     assert game.place_tile(0, (4, 5)) == Award(0, 0)
-    for pos in [(4, 6), (4, 7), (3, 7), (2, 7)]:
+    assert game.board.tile_at((4, 5)) is NAVY_BIRD
+    assert alice.rack == [NAVY_BIRD] * 4
+    for remaining, pos in zip(
+        (3, 2, 1, 0), [(4, 6), (4, 7), (3, 7), (2, 7)]
+    ):
         assert game.place_tile(0, pos, payment=Payment.SUNSTONE) == Award(0, 0)
+        assert game.board.tile_at(pos) is NAVY_BIRD
+        assert alice.rack == [NAVY_BIRD] * remaining
     assert alice.sunstones == 1
     game.end_turn()
     assert alice.sunstones == 1
@@ -1238,7 +1383,7 @@ def test_exchange_with_seeded_rng_repeats_pool_order():
     assert first.players[0].pool != other.players[0].pool
 
 
-def _placed_exchange_game(sunstones=2, halfstones=2):
+def _placed_exchange_game(sunstones=2, halfstones=2, *, rng=None):
     board = Board()
     board.seed((4, 4), RED_BIRD)
     alice = Player(
@@ -1255,7 +1400,12 @@ def _placed_exchange_game(sunstones=2, halfstones=2):
         sunstones=sunstones,
         halfstones=halfstones,
     )
-    game = Game(board, [alice, Player("Bob")], 0, rng=FixedShuffleRandom())
+    game = Game(
+        board,
+        [alice, Player("Bob")],
+        0,
+        rng=rng if rng is not None else FixedShuffleRandom(),
+    )
     assert game.place_tile(0, (4, 5)) == Award(0, 0)
     return game
 
@@ -1319,6 +1469,27 @@ def test_exchange_consumes_granted_free_move_without_deduction():
     assert game._turn_placements == 2
 
 
+def test_paid_exchange_rng_failure_leaves_state_unchanged():
+    rng = MutatingRaisingRandom()
+    game = _placed_exchange_game(sunstones=2, halfstones=2, rng=rng)
+    before = snapshot(game)
+    with pytest.raises(RuntimeError):
+        game.exchange_tiles([0], payment=Payment.SUNSTONE)
+    assert rng.calls == 1
+    assert snapshot(game) == before
+
+
+def test_free_move_exchange_rng_failure_leaves_state_unchanged():
+    rng = MutatingRaisingRandom()
+    game = _placed_exchange_game(sunstones=2, halfstones=2, rng=rng)
+    game.grant_free_move()
+    before = snapshot(game)
+    with pytest.raises(RuntimeError):
+        game.exchange_tiles([0])
+    assert rng.calls == 1
+    assert snapshot(game) == before
+
+
 def test_repeat_exchange_is_charged_again():
     game = _placed_exchange_game(sunstones=2, halfstones=2)
 
@@ -1357,6 +1528,8 @@ def test_placement_after_exchange_requires_payment():
         game.place_tile(0, (4, 4))
     assert snapshot(game) == before
     assert game.place_tile(0, (4, 4), payment=Payment.SUNSTONE) == Award(0, 0)
+    assert game.board.tile_at((4, 4)) is RED_BIRD
+    assert alice.rack == [YELLOW_BIRD]
     assert alice.sunstones == 1
 
 

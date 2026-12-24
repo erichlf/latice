@@ -1,5 +1,6 @@
 import random
 from collections import Counter
+from collections.abc import Sequence
 
 import pytest
 
@@ -8,6 +9,38 @@ from latice.tiles import WIND_TILE, Color, Shape, Tile, build_deck
 
 RED_BIRD = Tile(Color.RED, Shape.BIRD)
 NAVY_TURTLE = Tile(Color.NAVY, Shape.TURTLE)
+
+
+class CountingSequence(Sequence):
+    def __init__(self, values):
+        self._values = list(values)
+        self.reads = 0
+        self.iterations = 0
+
+    def __len__(self):
+        return len(self._values)
+
+    def __getitem__(self, index):
+        self.reads += 1
+        return self._values[index]
+
+    def __iter__(self):
+        self.iterations += 1
+        if self.iterations > 1:
+            raise AssertionError("names iterated more than once")
+        for value in self._values:
+            self.reads += 1
+            yield value
+
+
+def _assignment_player():
+    return Player(
+        "Alice",
+        pool=[RED_BIRD],
+        rack=[NAVY_TURTLE],
+        sunstones=2,
+        halfstones=3,
+    )
 
 
 def test_player_defaults():
@@ -161,11 +194,145 @@ def test_standard_setup_accepts_tuple_names():
     assert [player.name for player in players] == ["Alice", "Bob"]
 
 
-def test_standard_setup_allows_case_and_whitespace_distinct_names():
-    players = standard_setup(["Alice", " Alice "], random.Random(1))
-    assert [player.name for player in players] == ["Alice", "Alice"]
+def test_standard_setup_allows_case_distinct_names_and_strips_names():
     players = standard_setup(["Alice", "alice"], random.Random(1))
     assert [player.name for player in players] == ["Alice", "alice"]
+    players = standard_setup([" Alice ", "Bob"], random.Random(1))
+    assert [player.name for player in players] == ["Alice", "Bob"]
+
+
+def test_standard_setup_whitespace_duplicate_names_raise_value_error():
+    with pytest.raises(ValueError):
+        standard_setup(["Alice", " Alice "], random.Random(1))
+
+
+def test_standard_setup_non_string_duplicates_raise_type_error():
+    with pytest.raises(TypeError):
+        standard_setup([42, 42], random.Random(1))
+
+
+@pytest.mark.parametrize(
+    ("names", "error"),
+    [
+        (["Alice", ""], ValueError),
+        (["Alice", " Alice "], ValueError),
+        (["Alice", "Alice"], ValueError),
+        (["Alice", 42], TypeError),
+        ([42, 42], TypeError),
+    ],
+)
+def test_standard_setup_failed_validation_does_not_advance_rng(names, error):
+    rng = random.Random(9)
+    before = rng.getstate()
+    with pytest.raises(error):
+        standard_setup(names, rng)
+    assert rng.getstate() == before
+
+
+def test_standard_setup_snapshots_names_once_before_building_players():
+    names = CountingSequence([" Alice ", "Bob"])
+    players = standard_setup(names, random.Random(1))
+    assert names.iterations == 1
+    assert names.reads == 2
+    assert [player.name for player in players] == ["Alice", "Bob"]
+
+
+@pytest.mark.parametrize("value", [None, 42, b"Bob", ["Bob"]])
+def test_player_name_assignment_rejects_non_str_unchanged(value):
+    player = _assignment_player()
+    with pytest.raises(TypeError):
+        player.name = value
+    assert player.name == "Alice"
+
+
+@pytest.mark.parametrize("value", ["", "   ", "\t\n"])
+def test_player_name_assignment_rejects_empty_unchanged(value):
+    player = _assignment_player()
+    with pytest.raises(ValueError):
+        player.name = value
+    assert player.name == "Alice"
+
+
+@pytest.mark.parametrize("field_name", ["pool", "rack"])
+@pytest.mark.parametrize("container", [(RED_BIRD,), "tiles", {RED_BIRD}, None, 42])
+def test_player_list_assignment_rejects_non_list_unchanged(field_name, container):
+    player = _assignment_player()
+    old_value = getattr(player, field_name)
+    with pytest.raises(TypeError):
+        setattr(player, field_name, container)
+    assert getattr(player, field_name) is old_value
+
+
+@pytest.mark.parametrize("field_name", ["pool", "rack"])
+@pytest.mark.parametrize("element", ["not a tile", None, 42, (Color.RED, Shape.BIRD)])
+def test_player_list_assignment_rejects_non_tile_entries_unchanged(field_name, element):
+    player = _assignment_player()
+    old_value = getattr(player, field_name)
+    with pytest.raises(TypeError):
+        setattr(player, field_name, [element])
+    assert getattr(player, field_name) is old_value
+
+
+def test_player_rack_assignment_rejects_more_than_five_tiles_unchanged():
+    player = _assignment_player()
+    old_rack = player.rack
+    with pytest.raises(ValueError):
+        player.rack = [RED_BIRD] * 6
+    assert player.rack is old_rack
+
+
+@pytest.mark.parametrize("field_name", ["sunstones", "halfstones"])
+@pytest.mark.parametrize("value", [True, False, 1.0, "1", None])
+def test_player_stone_assignment_rejects_non_int_or_bool_unchanged(field_name, value):
+    player = _assignment_player()
+    old_value = getattr(player, field_name)
+    with pytest.raises(TypeError):
+        setattr(player, field_name, value)
+    assert getattr(player, field_name) == old_value
+
+
+@pytest.mark.parametrize("field_name", ["sunstones", "halfstones"])
+@pytest.mark.parametrize("value", [-1, -5])
+def test_player_stone_assignment_rejects_negative_unchanged(field_name, value):
+    player = _assignment_player()
+    old_value = getattr(player, field_name)
+    with pytest.raises(ValueError):
+        setattr(player, field_name, value)
+    assert getattr(player, field_name) == old_value
+
+
+def test_player_valid_assignment_strips_and_copies_lists():
+    player = Player("Alice")
+    pool = [RED_BIRD]
+    rack = [NAVY_TURTLE]
+    player.name = "  Bob  "
+    player.pool = pool
+    player.rack = rack
+    player.sunstones = 4
+    player.halfstones = 5
+    assert player.name == "Bob"
+    assert player.pool == pool
+    assert player.pool is not pool
+    assert player.rack == rack
+    assert player.rack is not rack
+    assert player.sunstones == 4
+    assert player.halfstones == 5
+    pool.append(NAVY_TURTLE)
+    rack.append(RED_BIRD)
+    assert player.pool == [RED_BIRD]
+    assert player.rack == [NAVY_TURTLE]
+
+
+def test_player_in_place_list_mutation_remains_allowed():
+    player = Player("Alice")
+    player.pool.append(RED_BIRD)
+    player.rack.extend([NAVY_TURTLE, WIND_TILE])
+    assert player.pool == [RED_BIRD]
+    assert player.rack == [NAVY_TURTLE, WIND_TILE]
+    player.pool.clear()
+    player.rack.pop()
+    assert player.pool == []
+    assert player.rack == [NAVY_TURTLE]
 
 
 def test_standard_setup_requires_rng():
