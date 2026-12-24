@@ -951,7 +951,7 @@ class GameScreen(Screen):
             if new_game is None:
                 return
             self._validate_game_payload(new_game)
-        except Exception:
+        except (RuntimeError, TypeError, ValueError):
             return
         self.game = new_game  # type: ignore[assignment]
         self._reset_input_state()
