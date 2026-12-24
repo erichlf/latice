@@ -954,6 +954,25 @@ def test_forced_pass_ends_game_with_unused_grant():
     assert game.outcome == Outcome(alice, EndReason.FORCED_PASS)
 
 
+def test_free_moves_remaining_starts_zero_tracks_grants_and_resets_on_end_turn():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", rack=[NAVY_BIRD] * 5)
+    bob = Player("Bob", rack=[NAVY_BIRD] * 5)
+    game = Game(board, [alice, bob], 0)
+
+    assert game.free_moves_remaining == 0
+    game.grant_free_move()
+    assert game.free_moves_remaining == 1
+    game.grant_free_move()
+    assert game.free_moves_remaining == 2
+    with pytest.raises(AttributeError):
+        game.free_moves_remaining = 3
+    game.end_turn()
+    assert game.current_player is bob
+    assert game.free_moves_remaining == 0
+
+
 def test_is_next_move_free_tracks_first_move_grants_and_game_over():
     board = Board()
     board.seed((4, 4), RED_BIRD)
