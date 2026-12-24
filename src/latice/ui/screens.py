@@ -490,19 +490,17 @@ class GameScreen(Screen):
         super().__init__(theme, assets, switch_to)
         self.game: GameProtocol | None = None
         self._layout = compute_layout((1200, 800))
+        self._reset_input_state()
+
+    def enter(self, payload: object | None = None) -> None:
+        self.game = payload  # type: ignore[assignment]
+        self._reset_input_state()
+
+    def _reset_input_state(self) -> None:
         self.selected_index: int | None = None
         self.dragging = False
         self._pressed_was_selected = False
         self._hover_pos: tuple[int, int] | None = None
-        self._feedback_text = ""
-        self._feedback_time = 0.0
-
-    def enter(self, payload: object | None = None) -> None:
-        self.game = payload  # type: ignore[assignment]
-        self.selected_index = None
-        self.dragging = False
-        self._pressed_was_selected = False
-        self._hover_pos = None
         self._feedback_text = ""
         self._feedback_time = 0.0
 
@@ -526,6 +524,21 @@ class GameScreen(Screen):
     def _clear_feedback(self) -> None:
         self._feedback_text = ""
         self._feedback_time = 0.0
+
+    def _clear_selection(self) -> None:
+        self.selected_index = None
+        self.dragging = False
+        self._pressed_was_selected = False
+        self._clear_feedback()
+
+    def _selected_tile(self) -> TileProtocol | None:
+        game = self.game
+        if game is None or self.selected_index is None:
+            return None
+        rack = game.current_player.rack
+        if not 0 <= self.selected_index < len(rack):
+            return None
+        return rack[self.selected_index]
 
     def _status_text(self) -> str:
         if self._feedback_text:
@@ -646,22 +659,19 @@ class GameScreen(Screen):
                 and slot == self.selected_index
                 and self._pressed_was_selected
             ):
-                self.selected_index = None
-                self._clear_feedback()
-            self._pressed_was_selected = False
+                self._clear_selection()
+            else:
+                self._pressed_was_selected = False
 
     def _cancel(self) -> None:
-        self.selected_index = None
-        self.dragging = False
-        self._pressed_was_selected = False
-        self._clear_feedback()
+        self._clear_selection()
 
     def _attempt_placement(self, pos: tuple[int, int]) -> None:
         game = self.game
-        if game is None or self.selected_index is None:
+        tile = self._selected_tile()
+        if game is None or self.selected_index is None or tile is None:
             return
         index = self.selected_index
-        tile = game.current_player.rack[index]
         if not game.board.can_place(tile, pos):
             self._set_feedback("Illegal placement.")
             return
@@ -673,20 +683,13 @@ class GameScreen(Screen):
         except ValueError as error:
             self._set_feedback(str(error) or "Illegal placement.")
             return
-        self.selected_index = None
-        self.dragging = False
-        self._pressed_was_selected = False
-        self._clear_feedback()
+        self._clear_selection()
 
     def _draw_board(self, surface: pygame.Surface, layout: Layout) -> None:
         board_rect = layout.board_rect
         col_edges, row_edges = self._board_edges(board_rect)
         game = self.game
-        selected_tile = None
-        if game is not None and self.selected_index is not None:
-            rack = game.current_player.rack
-            if 0 <= self.selected_index < len(rack):
-                selected_tile = rack[self.selected_index]
+        selected_tile = self._selected_tile()
         legal_cells: set[tuple[int, int]] = set()
         if game is not None and selected_tile is not None:
             for row in range(BOARD_DIMENSION):

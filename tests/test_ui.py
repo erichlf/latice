@@ -1892,12 +1892,6 @@ def test_game_screen_draw_and_input_leave_game_state_unchanged():
     assert snapshot_game(game) == before
 
 
-def mouse_down(pos, button=1):
-    return pygame.event.Event(
-        pygame.MOUSEBUTTONDOWN, button=button, pos=pos
-    )
-
-
 def mouse_up(pos, button=1):
     return pygame.event.Event(
         pygame.MOUSEBUTTONUP, button=button, pos=pos
@@ -1918,29 +1912,16 @@ def motion(screen, pos):
     screen.handle_event(mouse_motion(pos))
 
 
-def make_placement_game(
-    rack_tiles=None,
-    board=None,
-    current_index=0,
-    pool_tiles=None,
-):
+def make_placement_game(rack_tiles=None, board=None, pool_tiles=None):
     if rack_tiles is None:
         rack_tiles = [Tile(Color.YELLOW, Shape.FEATHER)]
     if pool_tiles is None:
         pool_tiles = [Tile(Color.RED, Shape.FLOWER)]
     players = [
-        make_player(
-            "Alice",
-            rack=rack_tiles if current_index == 0 else [],
-            pool=pool_tiles if current_index == 0 else [],
-        ),
-        make_player(
-            "Bob",
-            rack=rack_tiles if current_index == 1 else [],
-            pool=pool_tiles if current_index == 1 else [],
-        ),
+        make_player("Alice", rack=rack_tiles, pool=pool_tiles),
+        make_player("Bob"),
     ]
-    return Game(Board() if board is None else board, players, current_index)
+    return Game(Board() if board is None else board, players, 0)
 
 
 def enter_and_draw(screen, game, size=(1200, 800)):
