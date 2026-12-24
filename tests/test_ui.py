@@ -4198,10 +4198,13 @@ def expected_candidate_sources(board):
                 continue
             for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
                 dest = (row + dr, col + dc)
-                if 0 <= dest[0] < 9 and 0 <= dest[1] < 9:
-                    if board.can_shift(pos, dest):
-                        sources.add(pos)
-                        break
+                if (
+                    0 <= dest[0] < 9
+                    and 0 <= dest[1] < 9
+                    and board.can_shift(pos, dest)
+                ):
+                    sources.add(pos)
+                    break
     return sources
 
 
@@ -4210,9 +4213,12 @@ def expected_wind_destinations(board, source):
     destinations = set()
     for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
         dest = (row + dr, col + dc)
-        if 0 <= dest[0] < 9 and 0 <= dest[1] < 9:
-            if board.can_shift(source, dest):
-                destinations.add(dest)
+        if (
+            0 <= dest[0] < 9
+            and 0 <= dest[1] < 9
+            and board.can_shift(source, dest)
+        ):
+            destinations.add(dest)
     return destinations
 
 
