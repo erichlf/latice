@@ -1741,12 +1741,12 @@ def test_winning_wind_play_ends_game_and_keeps_grant():
 def _wind_validation_game(**alice_kwargs):
     board = Board()
     board.seed((4, 4), RED_BIRD)
-    defaults = dict(
-        pool=[NAVY_TURTLE],
-        rack=[WIND_TILE, RED_TURTLE],
-        sunstones=2,
-        halfstones=2,
-    )
+    defaults = {
+        "pool": [NAVY_TURTLE],
+        "rack": [WIND_TILE, RED_TURTLE],
+        "sunstones": 2,
+        "halfstones": 2,
+    }
     defaults.update(alice_kwargs)
     alice = Player("Alice", **defaults)
     return Game(board, [alice, Player("Bob")], 0)
