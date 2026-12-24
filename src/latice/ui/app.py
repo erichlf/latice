@@ -1,0 +1,84 @@
+import os
+
+import pygame
+
+from latice.assets import AssetLoader
+from latice.ui.layout import compute_layout
+from latice.ui.manager import ScreenId, ScreenManager
+from latice.ui.screens import GameScreen, ResultScreen, SetupScreen
+from latice.ui.theme import Theme
+
+WINDOW_SIZE = (1200, 800)
+MIN_WINDOW_SIZE = (800, 600)
+
+
+class App:
+    def __init__(self):
+        pygame.init()
+        pygame.font.init()
+        pygame.display.set_mode(WINDOW_SIZE, pygame.RESIZABLE)
+        pygame.display.set_caption("Latice")
+
+        self.assets = AssetLoader()
+        pygame.display.set_icon(self.assets.app_icon())
+
+        self.theme = Theme()
+        self.layout = compute_layout(WINDOW_SIZE)
+        self.manager = ScreenManager()
+        self.running = True
+
+        screens = {
+            ScreenId.SETUP: SetupScreen(
+                self.theme, self.assets, self.manager.switch_to
+            ),
+            ScreenId.GAME: GameScreen(
+                self.theme, self.assets, self.manager.switch_to
+            ),
+            ScreenId.RESULT: ResultScreen(
+                self.theme, self.assets, self.manager.switch_to
+            ),
+        }
+        for screen_id, screen in screens.items():
+            self.manager.register(screen_id, screen)
+
+        self.manager.switch_to(ScreenId.SETUP)
+
+    def step(self, dt=0.0, events=None):
+        if not self.running:
+            return False
+        if events is None:
+            events = pygame.event.get()
+
+        for event in events:
+            if event.type == pygame.QUIT:
+                self.running = False
+                return False
+            if event.type == pygame.VIDEORESIZE:
+                width, height = event.size
+                if width >= MIN_WINDOW_SIZE[0] and height >= MIN_WINDOW_SIZE[1]:
+                    pygame.display.set_mode(event.size, pygame.RESIZABLE)
+                    self.layout = compute_layout(event.size)
+                continue
+            self.manager.current_screen.handle_event(event)
+
+        screen = self.manager.current_screen
+        screen.update(dt)
+        screen.draw(pygame.display.get_surface(), self.layout)
+        return True
+
+    def run(self):
+        clock = pygame.time.Clock()
+        try:
+            while self.running:
+                dt = clock.tick(60) / 1000.0
+                if not self.step(dt):
+                    break
+        finally:
+            pygame.quit()
+
+
+def main():
+    app = App()
+    if os.environ.get("SDL_VIDEODRIVER") == "dummy":
+        return
+    app.run()
