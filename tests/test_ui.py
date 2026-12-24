@@ -6,6 +6,10 @@ import pygame
 import pytest
 
 from latice.assets import AssetLoader
+from latice.board import SUN_SQUARES, Board
+from latice.game import EndReason, Game, Outcome
+from latice.player import Player
+from latice.tiles import WIND_TILE, Color, Shape, Tile
 from latice.ui import app as app_module
 from latice.ui.app import App, main
 from latice.ui.layout import Layout, compute_layout
@@ -33,25 +37,46 @@ def start_setup_events():
     ]
 
 
+class GameStub:
+    def __init__(self):
+        self.board = Board()
+        self.players = []
+        self.current_player = Player("Player 1")
+        self.game_over = False
+        self.outcome = None
+
+
+@pytest.mark.parametrize(
+    ("size", "board_rect", "rack_rect"),
+    [
+        ((800, 600), (92, 104, 411, 411), (92, 531, 411, 45)),
+        ((1200, 800), (152, 104, 591, 591), (152, 711, 591, 65)),
+        ((1600, 1000), (212, 104, 771, 771), (212, 891, 771, 85)),
+    ],
+)
+def test_layout_board_and_rack_rects(size, board_rect, rack_rect):
+    layout = compute_layout(size)
+
+    assert isinstance(layout, Layout)
+    assert layout.window_size == size
+    assert layout.board_rect == board_rect
+    assert layout.rack_rect == rack_rect
+
+
 def test_layout_at_1200_by_800():
     layout = compute_layout((1200, 800))
 
-    assert isinstance(layout, Layout)
-    assert layout.window_size == (1200, 800)
     assert layout.content_rect == (24, 24, 1152, 752)
     assert layout.title_rect == (24, 24, 1152, 64)
     assert layout.panel_rect == (888, 104, 288, 672)
-    assert layout.board_rect == (112, 104, 672, 672)
 
 
 def test_layout_at_800_by_600():
     layout = compute_layout((800, 600))
 
-    assert layout.window_size == (800, 600)
     assert layout.content_rect == (24, 24, 752, 552)
     assert layout.title_rect == (24, 24, 752, 64)
     assert layout.panel_rect == (588, 104, 188, 472)
-    assert layout.board_rect == (62, 104, 472, 472)
 
 
 def test_layout_is_frozen():
@@ -141,6 +166,7 @@ def test_theme_values():
     assert theme.background == (241, 227, 195)
     assert theme.text == (29, 53, 87)
     assert theme.accent == (239, 160, 11)
+    assert theme.disabled == (128, 128, 128)
     assert theme.margin == 24
     assert theme.gap == 16
     assert theme.title_height == 64
@@ -188,17 +214,10 @@ def test_base_screen_defaults_are_noops():
     assert calls == []
 
 
-@pytest.mark.parametrize(
-    ("screen_cls", "next_id"),
-    [
-        (GameScreen, ScreenId.RESULT),
-        (ResultScreen, ScreenId.SETUP),
-    ],
-)
-def test_placeholder_enter_cycles_on_return_only(screen_cls, next_id):
+def test_placeholder_enter_cycles_on_return_only():
     switches = []
     assets = object()
-    screen = screen_cls(Theme(), assets, switches.append)
+    screen = ResultScreen(Theme(), assets, switches.append)
 
     assert screen.assets is assets
     screen.enter({"ignored": True})
@@ -208,14 +227,13 @@ def test_placeholder_enter_cycles_on_return_only(screen_cls, next_id):
     assert switches == []
 
     screen.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN))
-    assert switches == [next_id]
+    assert switches == [ScreenId.SETUP]
 
 
 @pytest.mark.parametrize(
     ("screen_cls", "title"),
     [
         (SetupScreen, "Setup"),
-        (GameScreen, "Game"),
         (ResultScreen, "Result"),
     ],
 )
@@ -347,19 +365,20 @@ def test_app_run_returns_when_quit_is_posted():
     assert not pygame.display.get_init()
 
 
-def test_app_step_cycles_screens_on_return_events():
-    app = App(game_factory=lambda _names, _index, _seed: object())
+def test_app_step_game_screen_stays_and_result_returns_to_setup():
+    app = App(game_factory=lambda _names, _index, _seed: GameStub())
 
     assert app.step(events=start_setup_events())
     assert app.manager.current_screen_id is ScreenId.GAME
     assert app.step(events=[pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN)])
-    assert app.manager.current_screen_id is ScreenId.RESULT
+    assert app.manager.current_screen_id is ScreenId.GAME
+    app.manager.switch_to(ScreenId.RESULT)
     assert app.step(events=[pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN)])
     assert app.manager.current_screen_id is ScreenId.SETUP
 
 
 def test_app_step_posts_events_to_current_screen():
-    app = App(game_factory=lambda _names, _index, _seed: object())
+    app = App(game_factory=lambda _names, _index, _seed: GameStub())
     pygame.event.clear()
     app.step(events=[])
     for event in start_setup_events():
@@ -370,7 +389,7 @@ def test_app_step_posts_events_to_current_screen():
     assert app.manager.current_screen_id is ScreenId.GAME
 
 
-def test_app_step_two_returns_end_on_result_and_draw_and_update_result(monkeypatch):
+def test_app_step_draws_and_updates_result_screen(monkeypatch):
     drawn = []
     updated = []
     for screen_cls in (SetupScreen, GameScreen, ResultScreen):
@@ -391,9 +410,9 @@ def test_app_step_two_returns_end_on_result_and_draw_and_update_result(monkeypat
     monkeypatch.setattr(Screen, "update", update)
 
     app = App(game_factory=lambda _names, _index, _seed: object())
-    events = [*start_setup_events(), keydown(pygame.K_RETURN)]
+    app.manager.switch_to(ScreenId.RESULT)
 
-    assert app.step(dt=0.25, events=events) is True
+    assert app.step(dt=0.25, events=[]) is True
 
     assert app.manager.current_screen_id is ScreenId.RESULT
     assert drawn == [ResultScreen]
@@ -990,7 +1009,7 @@ def test_setup_start_button_click_and_space_attempt_to_start():
 
 
 def test_app_start_flow_passes_factory_seed_and_sets_game_screen():
-    game = object()
+    game = GameStub()
     calls = []
 
     def factory(names, first_player_index, seed):
@@ -1112,3 +1131,768 @@ def test_ui_modules_do_not_import_rules_modules():
                 assert not any(
                     module == bad or module.startswith(bad + ".") for bad in forbidden
                 ), f"{path.name} imports {module}"
+
+
+def make_render_screen():
+    pygame.init()
+    pygame.display.set_mode((1, 1))
+    pygame.font.init()
+    theme = Theme()
+    assets = AssetLoader()
+    switches = []
+    screen = GameScreen(
+        theme,
+        assets,
+        lambda screen_id, payload=None: switches.append((screen_id, payload)),
+    )
+    return screen, theme, assets, switches
+
+
+def make_player(name="Alice", rack=None, pool=None, sunstones=0, halfstones=0):
+    return Player(
+        name,
+        pool=[] if pool is None else list(pool),
+        rack=[] if rack is None else list(rack),
+        sunstones=sunstones,
+        halfstones=halfstones,
+    )
+
+
+def cell_rect(layout, row, col):
+    side = layout.board_rect.width
+    x0 = layout.board_rect.x + (col * side) // 9
+    x1 = layout.board_rect.x + ((col + 1) * side) // 9
+    y0 = layout.board_rect.y + (row * side) // 9
+    y1 = layout.board_rect.y + ((row + 1) * side) // 9
+    return pygame.Rect(x0, y0, x1 - x0, y1 - y0)
+
+
+def scaled_center(surface, rect, background):
+    scaled = pygame.transform.smoothscale(surface, rect.size)
+    canvas = pygame.Surface(rect.size)
+    canvas.fill(background)
+    canvas.blit(scaled, (0, 0))
+    return canvas.get_at((rect.width // 2, rect.height // 2))[:3]
+
+
+def test_game_screen_ignores_input_and_update():
+    screen, _theme, _assets, switches = make_render_screen()
+    screen.enter(None)
+
+    assert screen.update(0.25) is None
+    screen.handle_event(keydown(pygame.K_RETURN))
+    screen.handle_event(keydown(pygame.K_SPACE))
+    screen.handle_event(
+        pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(10, 10))
+    )
+    screen.handle_event(
+        pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=(10, 10))
+    )
+
+    assert switches == []
+
+
+def _expected_title_screen(theme, layout, title_text, status_text):
+    expected = pygame.Surface(layout.window_size)
+    expected.fill(theme.background)
+    title = theme.get_font(48).render(title_text, True, theme.text)
+    expected.blit(
+        title,
+        (layout.title_rect.x, layout.title_rect.centery - title.get_height() // 2),
+    )
+    status = theme.get_font(24).render(status_text, True, theme.text)
+    previous = expected.get_clip()
+    expected.set_clip(layout.title_rect)
+    expected.blit(status, status.get_rect(midright=layout.title_rect.midright))
+    expected.set_clip(previous)
+    return expected
+
+
+def assert_status_text(surface, theme, layout, status_text):
+    expected = _expected_title_screen(theme, layout, "Game", status_text)
+    title = layout.title_rect
+    right = pygame.Rect(title.right - 300, title.y, 300, title.height)
+    assert (
+        surface.subsurface(right).get_buffer().raw
+        == expected.subsurface(right).get_buffer().raw
+    )
+
+
+def test_game_screen_draws_header_with_left_title_and_right_turn_status():
+    screen, theme, _assets, _switches = make_render_screen()
+    game = Game(Board(), [make_player("Alice"), make_player("Bob")], 0)
+    screen.enter(game)
+    layout = compute_layout((1200, 800))
+    surface = pygame.Surface((1200, 800))
+    surface.fill((1, 2, 3))
+
+    screen.draw(surface, layout)
+
+    assert surface.get_at((0, 0))[:3] == theme.background
+    expected = _expected_title_screen(theme, layout, "Game", "Alice's turn")
+    title = layout.title_rect
+    left = pygame.Rect(title.x, title.y, 300, title.height)
+    assert (
+        surface.subsurface(left).get_buffer().raw
+        == expected.subsurface(left).get_buffer().raw
+    )
+    assert_status_text(surface, theme, layout, "Alice's turn")
+
+
+@pytest.mark.parametrize(
+    "size", [(800, 600), (1200, 800), (1600, 1000)]
+)
+def test_game_screen_draws_empty_markers_and_empty_cells(size):
+    screen, theme, assets, _switches = make_render_screen()
+    game = Game(Board(), [make_player("Alice"), make_player("Bob")], 0)
+    screen.enter(game)
+    layout = compute_layout(size)
+    surface = pygame.Surface(size)
+
+    screen.draw(surface, layout)
+
+    sun = cell_rect(layout, 0, 0)
+    moon = cell_rect(layout, 4, 4)
+    empty = cell_rect(layout, 3, 5)
+    assert surface.get_at(sun.center)[:3] == scaled_center(
+        assets.sun_square(), sun, theme.background
+    )
+    assert surface.get_at(moon.center)[:3] == scaled_center(
+        assets.moon_square(), moon, theme.background
+    )
+    assert surface.get_at(empty.center)[:3] == theme.background
+    assert surface.get_at((sun.x, sun.y))[:3] == theme.text
+
+
+@pytest.mark.parametrize(
+    "size", [(800, 600), (1200, 800), (1600, 1000)]
+)
+def test_game_screen_draws_seeded_tiles_in_cells_and_over_markers(size):
+    screen, theme, assets, _switches = make_render_screen()
+    board = Board()
+    color_tile = Tile(Color.YELLOW, Shape.FEATHER)
+    other_tile = Tile(Color.NAVY, Shape.TURTLE)
+    board.seed((0, 8), WIND_TILE)
+    board.seed((4, 4), color_tile)
+    board.seed((8, 0), other_tile)
+    game = Game(board, [make_player("Alice"), make_player("Bob")], 0)
+    screen.enter(game)
+    layout = compute_layout(size)
+    surface = pygame.Surface(size)
+
+    screen.draw(surface, layout)
+
+    wind_rect = cell_rect(layout, 0, 8)
+    moon_rect = cell_rect(layout, 4, 4)
+    corner_rect = cell_rect(layout, 8, 0)
+    wind_center = surface.get_at(wind_rect.center)[:3]
+    moon_center = surface.get_at(moon_rect.center)[:3]
+    corner_center = surface.get_at(corner_rect.center)[:3]
+    assert wind_center == scaled_center(
+        assets.tile(WIND_TILE), wind_rect, theme.background
+    )
+    assert wind_center != scaled_center(
+        assets.sun_square(), wind_rect, theme.background
+    )
+    assert moon_center == scaled_center(
+        assets.tile(color_tile), moon_rect, theme.background
+    )
+    assert moon_center != scaled_center(
+        assets.moon_square(), moon_rect, theme.background
+    )
+    assert corner_center == scaled_center(
+        assets.tile(other_tile), corner_rect, theme.background
+    )
+
+
+def rack_slots(layout, gap):
+    side = layout.rack_rect.height
+    total = 5 * side + 4 * gap
+    start_x = layout.rack_rect.x + (layout.rack_rect.width - total) // 2
+    return [
+        pygame.Rect(
+            start_x + index * (side + gap),
+            layout.rack_rect.y,
+            side,
+            side,
+        )
+        for index in range(5)
+    ]
+
+
+@pytest.mark.parametrize(
+    "size", [(800, 600), (1200, 800), (1600, 1000)]
+)
+def test_game_screen_draws_current_player_rack_in_order_with_empty_outlines(size):
+    screen, theme, assets, _switches = make_render_screen()
+    rack_tiles = [
+        Tile(Color.YELLOW, Shape.FEATHER),
+        WIND_TILE,
+        Tile(Color.NAVY, Shape.TURTLE),
+    ]
+    other_tiles = [
+        Tile(Color.RED, Shape.FLOWER),
+        Tile(Color.GREEN, Shape.BIRD),
+        Tile(Color.TEAL, Shape.GECKO),
+    ]
+    game = Game(
+        Board(),
+        [
+            make_player("Alice", rack=other_tiles),
+            make_player("Bob", rack=rack_tiles),
+        ],
+        1,
+    )
+    screen.enter(game)
+    layout = compute_layout(size)
+    surface = pygame.Surface(size)
+
+    screen.draw(surface, layout)
+
+    slots = rack_slots(layout, theme.gap)
+    cell = cell_rect(layout, 0, 0)
+    assert slots[0].size == cell.size == (
+        layout.rack_rect.height,
+        layout.rack_rect.height,
+    )
+    for slot, tile in zip(slots, rack_tiles):
+        assert slot.y == layout.rack_rect.y
+        assert surface.get_at(slot.center)[:3] == scaled_center(
+            assets.tile(tile), slot, theme.background
+        )
+        assert surface.get_at(slot.topleft)[:3] == theme.background
+    for slot in slots[len(rack_tiles) :]:
+        assert slot.y == layout.rack_rect.y
+        assert surface.get_at(slot.center)[:3] == theme.background
+        assert surface.get_at(slot.topleft)[:3] == theme.text
+        assert surface.get_at((slot.x + 1, slot.y + 1))[:3] == theme.text
+        assert surface.get_at(slot.midtop)[:3] == theme.text
+
+
+PANEL_FONT_SIZES = (24, 22, 20, 18, 16, 14, 12, 10)
+BUTTON_LABELS = ("Place", "Exchange", "Wind", "Pass")
+BUTTON_HEIGHT = 40
+BUTTON_STACK_HEIGHT = 208
+
+
+def panel_inner_width(layout, theme):
+    return layout.panel_rect.width - 2 * theme.gap
+
+
+def selected_panel_size(theme, layout, player_count):
+    area = (
+        layout.panel_rect.height - BUTTON_STACK_HEIGHT - theme.gap
+    )
+    for size in PANEL_FONT_SIZES:
+        linesize = theme.get_font(size).get_linesize()
+        required = (
+            player_count * (4 * linesize)
+            + (player_count - 1) * theme.gap
+        )
+        if required <= area:
+            return size
+    return PANEL_FONT_SIZES[-1]
+
+
+def player_block_rects(layout, theme, player_count, font_size):
+    linesize = theme.get_font(font_size).get_linesize()
+    block_height = 4 * linesize
+    inner_x = layout.panel_rect.x + theme.gap
+    inner_width = panel_inner_width(layout, theme)
+    return [
+        pygame.Rect(
+            inner_x,
+            layout.panel_rect.y
+            + index * (block_height + theme.gap),
+            inner_width,
+            block_height,
+        )
+        for index in range(player_count)
+    ]
+
+
+def button_rects(layout, theme):
+    inner_x = layout.panel_rect.x + theme.gap
+    inner_width = panel_inner_width(layout, theme)
+    stack_top = layout.panel_rect.bottom - BUTTON_STACK_HEIGHT
+    return [
+        pygame.Rect(
+            inner_x,
+            stack_top + index * (BUTTON_HEIGHT + theme.gap),
+            inner_width,
+            BUTTON_HEIGHT,
+        )
+        for index in range(4)
+    ]
+
+
+def expected_button_surface(label_text, theme, size):
+    surface = pygame.Surface(size)
+    surface.fill(theme.background)
+    pygame.draw.rect(
+        surface,
+        theme.disabled,
+        surface.get_rect(),
+        width=2,
+    )
+    label = theme.get_font(24).render(label_text, True, theme.disabled)
+    surface.blit(label, label.get_rect(center=surface.get_rect().center))
+    return surface
+
+
+def assert_buttons_drawn(surface, theme, layout):
+    for label_text, button in zip(
+        BUTTON_LABELS, button_rects(layout, theme)
+    ):
+        expected = expected_button_surface(label_text, theme, button.size)
+        assert pygame.image.tobytes(
+            surface.subsurface(button), "RGB"
+        ) == pygame.image.tobytes(expected, "RGB")
+
+
+def assert_accent_blocks(surface, blocks, theme, accent_index=None):
+    for index, block in enumerate(blocks):
+        corners = [
+            block.topleft,
+            (block.right - 1, block.top),
+            (block.left, block.bottom - 1),
+            (block.right - 1, block.bottom - 1),
+        ]
+        if index == accent_index:
+            assert all(
+                surface.get_at(point)[:3] == theme.accent
+                for point in corners
+            )
+        else:
+            assert all(
+                surface.get_at(point)[:3] != theme.accent
+                for point in corners
+            )
+
+
+def expected_player_block(player, font, theme, assets, width, height):
+    block = pygame.Surface((width, height))
+    block.fill(theme.background)
+    linesize = font.get_linesize()
+
+    def draw_text(text, line_index):
+        line_rect = pygame.Rect(0, line_index * linesize, width, linesize)
+        rendered = font.render(text, True, theme.text)
+        previous = block.get_clip()
+        block.set_clip(line_rect)
+        block.blit(
+            rendered,
+            (4, line_rect.centery - rendered.get_height() // 2),
+        )
+        block.set_clip(previous)
+
+    draw_text(player.name, 0)
+    draw_text(f"Pool: {len(player.pool)}", 1)
+    draw_text(f"Rack: {len(player.rack)}", 2)
+    line_rect = pygame.Rect(0, 3 * linesize, width, linesize)
+    previous = block.get_clip()
+    block.set_clip(line_rect)
+    x = 4
+
+    def draw_stone(image, count, x):
+        icon_rect = pygame.Rect(x, line_rect.y, linesize, linesize)
+        scaled = pygame.transform.smoothscale(image, (linesize, linesize))
+        block.blit(scaled, icon_rect.topleft)
+        x = icon_rect.right + 4
+        rendered = font.render(str(count), True, theme.text)
+        block.blit(
+            rendered,
+            (x, line_rect.centery - rendered.get_height() // 2),
+        )
+        return x + rendered.get_width()
+
+    x = draw_stone(assets.sunstone(), player.sunstones, x)
+    x += 8
+    x = draw_stone(assets.halfstone(), player.halfstones, x)
+    block.set_clip(previous)
+    return block
+
+
+def make_panel_game(player_count):
+    names = ["Alice", "Bob", "Cara", "Dana"][:player_count]
+    tiles = [
+        Tile(Color.YELLOW, Shape.FEATHER),
+        WIND_TILE,
+        Tile(Color.NAVY, Shape.TURTLE),
+        Tile(Color.RED, Shape.FLOWER),
+        Tile(Color.GREEN, Shape.BIRD),
+    ]
+    pool_lengths = [5, 0, 2, 7]
+    rack_lengths = [2, 5, 1, 3]
+    sunstones = [0, 1, 2, 3]
+    halfstones = [0, 0, 4, 2]
+    players = [
+        make_player(
+            names[index],
+            rack=tiles[: rack_lengths[index]],
+            pool=[
+                tiles[offset % len(tiles)]
+                for offset in range(pool_lengths[index])
+            ],
+            sunstones=sunstones[index],
+            halfstones=halfstones[index],
+        )
+        for index in range(player_count)
+    ]
+    return Game(Board(), players, 0)
+
+
+@pytest.mark.parametrize("player_count", [2, 3, 4])
+@pytest.mark.parametrize(
+    "size", [(800, 600), (1200, 800), (1600, 1000)]
+)
+def test_game_screen_draws_panel_blocks_for_players(size, player_count):
+    screen, theme, assets, _switches = make_render_screen()
+    game = make_panel_game(player_count)
+    screen.enter(game)
+    layout = compute_layout(size)
+    surface = pygame.Surface(size)
+
+    screen.draw(surface, layout)
+
+    panel = layout.panel_rect
+    assert surface.get_at(panel.topleft)[:3] == theme.text
+    assert surface.get_at((panel.right - 1, panel.bottom - 1))[:3] == (
+        theme.text
+    )
+    font_size = selected_panel_size(theme, layout, player_count)
+    if size == (1200, 800) and player_count == 4:
+        assert font_size == 24
+    if size == (800, 600) and player_count == 4:
+        assert font_size == 16
+    font = theme.get_font(font_size)
+    blocks = player_block_rects(layout, theme, player_count, font_size)
+    inner_width = panel_inner_width(layout, theme)
+    for index, (player, block) in enumerate(zip(game.players, blocks)):
+        expected = expected_player_block(
+            player,
+            font,
+            theme,
+            assets,
+            inner_width,
+            block.height,
+        )
+        inner = pygame.Rect(
+            block.x + 2, block.y + 2, block.width - 4, block.height - 4
+        )
+        expected_inner = pygame.Rect(
+            2, 2, block.width - 4, block.height - 4
+        )
+        assert pygame.image.tobytes(
+            surface.subsurface(inner), "RGB"
+        ) == pygame.image.tobytes(
+            expected.subsurface(expected_inner), "RGB"
+        )
+    assert_accent_blocks(surface, blocks, theme, accent_index=0)
+    buttons = button_rects(layout, theme)
+    assert blocks[-1].bottom <= buttons[0].top - theme.gap
+
+
+def test_game_screen_selects_panel_font_24_and_16_for_four_players():
+    screen, theme, assets, _switches = make_render_screen()
+    game = make_panel_game(4)
+    screen.enter(game)
+    for size, expected_size in [
+        ((1200, 800), 24),
+        ((800, 600), 16),
+    ]:
+        layout = compute_layout(size)
+        assert selected_panel_size(theme, layout, 4) == expected_size
+        surface = pygame.Surface(size)
+        screen.draw(surface, layout)
+        font = theme.get_font(expected_size)
+        blocks = player_block_rects(layout, theme, 4, expected_size)
+        inner_width = panel_inner_width(layout, theme)
+        expected = expected_player_block(
+            game.players[0],
+            font,
+            theme,
+            assets,
+            inner_width,
+            blocks[0].height,
+        )
+        inner = pygame.Rect(
+            blocks[0].x + 2,
+            blocks[0].y + 2,
+            blocks[0].width - 4,
+            blocks[0].height - 4,
+        )
+        expected_inner = pygame.Rect(
+            2, 2, blocks[0].width - 4, blocks[0].height - 4
+        )
+        assert pygame.image.tobytes(
+            surface.subsurface(inner), "RGB"
+        ) == pygame.image.tobytes(
+            expected.subsurface(expected_inner), "RGB"
+        )
+
+
+@pytest.mark.parametrize(
+    "size", [(800, 600), (1200, 800), (1600, 1000)]
+)
+def test_game_screen_draws_disabled_buttons_in_bottom_stack(size):
+    screen, theme, _assets, _switches = make_render_screen()
+    game = make_panel_game(2)
+    screen.enter(game)
+    layout = compute_layout(size)
+    surface = pygame.Surface(size)
+
+    screen.draw(surface, layout)
+
+    assert_buttons_drawn(surface, theme, layout)
+
+
+class OutcomeNoneGame:
+    def __init__(self, players):
+        self.board = Board()
+        self.players = list(players)
+        self.current_player = self.players[0]
+        self.game_over = True
+        self.outcome = None
+
+
+def test_game_screen_game_over_without_winner_draws_game_over_status_and_no_accent():
+    screen, theme, _assets, _switches = make_render_screen()
+    game = make_panel_game(3)
+    game._outcome = Outcome(None, EndReason.FORCED_PASS)
+    screen.enter(game)
+    layout = compute_layout((1200, 800))
+    surface = pygame.Surface((1200, 800))
+
+    screen.draw(surface, layout)
+
+    assert_status_text(surface, theme, layout, "Game over")
+    blocks = player_block_rects(layout, theme, 3, 24)
+    assert_accent_blocks(surface, blocks, theme)
+    assert_buttons_drawn(surface, theme, layout)
+
+
+def test_game_screen_game_over_with_missing_outcome_draws_game_over_status():
+    screen, theme, _assets, _switches = make_render_screen()
+    players = [make_player("Alice"), make_player("Bob")]
+    game = OutcomeNoneGame(players)
+    screen.enter(game)
+    layout = compute_layout((1200, 800))
+    surface = pygame.Surface((1200, 800))
+
+    screen.draw(surface, layout)
+
+    assert_status_text(surface, theme, layout, "Game over")
+    blocks = player_block_rects(layout, theme, 2, 24)
+    assert_accent_blocks(surface, blocks, theme)
+
+
+def test_game_screen_game_over_winner_status_accent_and_rack_and_buttons():
+    screen, theme, assets, _switches = make_render_screen()
+    board = Board()
+    board.seed((0, 0), Tile(Color.RED, Shape.FLOWER))
+    players = [
+        make_player(
+            "Alice", rack=[Tile(Color.YELLOW, Shape.FEATHER)]
+        ),
+        make_player(
+            "Bob", rack=[Tile(Color.NAVY, Shape.TURTLE)]
+        ),
+        make_player("Cara", rack=[WIND_TILE]),
+    ]
+    game = Game(board, players, 0)
+    game._outcome = Outcome(players[1], EndReason.IMMEDIATE_WIN)
+    screen.enter(game)
+    layout = compute_layout((1200, 800))
+    surface = pygame.Surface((1200, 800))
+
+    screen.draw(surface, layout)
+
+    assert_status_text(surface, theme, layout, "Bob wins")
+    blocks = player_block_rects(layout, theme, 3, 24)
+    assert_accent_blocks(surface, blocks, theme, accent_index=1)
+    slots = rack_slots(layout, theme.gap)
+    assert surface.get_at(slots[0].center)[:3] == scaled_center(
+        assets.tile(players[0].rack[0]), slots[0], theme.background
+    )
+    cell = cell_rect(layout, 0, 0)
+    assert surface.get_at(cell.center)[:3] == scaled_center(
+        assets.tile(Tile(Color.RED, Shape.FLOWER)), cell, theme.background
+    )
+    assert_buttons_drawn(surface, theme, layout)
+
+
+def test_game_screen_game_over_winner_not_in_players_has_no_accent():
+    screen, theme, _assets, _switches = make_render_screen()
+    players = [make_player("Alice"), make_player("Bob")]
+    game = Game(Board(), players, 0)
+    game._outcome = Outcome(
+        make_player("Zoe"), EndReason.IMMEDIATE_WIN
+    )
+    screen.enter(game)
+    layout = compute_layout((1200, 800))
+    surface = pygame.Surface((1200, 800))
+
+    screen.draw(surface, layout)
+
+    assert_status_text(surface, theme, layout, "Zoe wins")
+    blocks = player_block_rects(layout, theme, 2, 24)
+    assert_accent_blocks(surface, blocks, theme)
+
+
+@pytest.mark.parametrize(
+    "size", [(800, 600), (1200, 800), (1600, 1000)]
+)
+def test_game_screen_draws_no_game_state(size):
+    screen, theme, assets, switches = make_render_screen()
+    screen.enter(None)
+    layout = compute_layout(size)
+    surface = pygame.Surface(size)
+
+    screen.draw(surface, layout)
+
+    assert switches == []
+    expected_title = _expected_title_screen(theme, layout, "Game", "")
+    title = layout.title_rect
+    assert pygame.image.tobytes(
+        surface.subsurface(title), "RGB"
+    ) == pygame.image.tobytes(expected_title.subsurface(title), "RGB")
+    for row in range(9):
+        for col in range(9):
+            rect = cell_rect(layout, row, col)
+            center = surface.get_at(rect.center)[:3]
+            if (row, col) == (4, 4):
+                assert center == scaled_center(
+                    assets.moon_square(), rect, theme.background
+                )
+            elif (row, col) in SUN_SQUARES:
+                assert center == scaled_center(
+                    assets.sun_square(), rect, theme.background
+                )
+            else:
+                assert center == theme.background
+    for slot in rack_slots(layout, theme.gap):
+        assert surface.get_at(slot.center)[:3] == theme.background
+        assert surface.get_at(slot.topleft)[:3] == theme.text
+    panel = layout.panel_rect
+    assert surface.get_at(panel.topleft)[:3] == theme.text
+    assert surface.get_at((panel.right - 1, panel.bottom - 1))[:3] == (
+        theme.text
+    )
+    buttons = button_rects(layout, theme)
+    assert_buttons_drawn(surface, theme, layout)
+    blank = pygame.Rect(
+        panel.x + theme.gap,
+        panel.y + 2,
+        panel.width - 2 * theme.gap,
+        buttons[0].top - (panel.y + 2),
+    )
+    assert pygame.image.tobytes(
+        surface.subsurface(blank), "RGB"
+    ) == bytes(theme.background) * (blank.width * blank.height)
+
+
+def test_game_screen_long_name_clips_and_moves_no_other_line():
+    screen, theme, assets, switches = make_render_screen()
+    short_game = make_panel_game(4)
+    long_game = make_panel_game(4)
+    long_game.players[0].name = "X" * 120
+    size = (800, 600)
+    layout = compute_layout(size)
+    short_surface = pygame.Surface(size)
+    screen.enter(short_game)
+    screen.draw(short_surface, layout)
+    long_surface = pygame.Surface(size)
+    screen.enter(long_game)
+    screen.draw(long_surface, layout)
+
+    assert switches == []
+    font_size = selected_panel_size(theme, layout, 4)
+    font = theme.get_font(font_size)
+    linesize = font.get_linesize()
+    blocks = player_block_rects(layout, theme, 4, font_size)
+    block = blocks[0]
+    inner_width = panel_inner_width(layout, theme)
+    expected_block = expected_player_block(
+        long_game.players[0],
+        font,
+        theme,
+        assets,
+        inner_width,
+        block.height,
+    )
+    inner = pygame.Rect(
+        block.x + 2, block.y + 2, block.width - 4, block.height - 4
+    )
+    expected_inner = pygame.Rect(2, 2, block.width - 4, block.height - 4)
+    assert pygame.image.tobytes(
+        long_surface.subsurface(inner), "RGB"
+    ) == pygame.image.tobytes(
+        expected_block.subsurface(expected_inner), "RGB"
+    )
+    panel = layout.panel_rect
+    strip = pygame.Rect(
+        block.right,
+        block.y + 2,
+        panel.right - 2 - block.right,
+        linesize - 2,
+    )
+    if strip.width > 0:
+        assert pygame.image.tobytes(
+            long_surface.subsurface(strip), "RGB"
+        ) == bytes(theme.background) * (strip.width * strip.height)
+    lower_actual = pygame.Rect(
+        block.x, block.y + linesize, block.width, block.height - linesize
+    )
+    assert pygame.image.tobytes(
+        long_surface.subsurface(lower_actual), "RGB"
+    ) == pygame.image.tobytes(
+        short_surface.subsurface(lower_actual), "RGB"
+    )
+
+
+def snapshot_game(game):
+    board_tiles = tuple(
+        game.board.tile_at((row, col))
+        for row in range(9)
+        for col in range(9)
+    )
+    players = tuple(
+        (
+            player.name,
+            tuple(player.pool),
+            tuple(player.rack),
+            player.sunstones,
+            player.halfstones,
+        )
+        for player in game.players
+    )
+    return (
+        board_tiles,
+        players,
+        game.current_player.name,
+        game.game_over,
+        game.outcome,
+    )
+
+
+def test_game_screen_draw_and_input_leave_game_state_unchanged():
+    screen, _theme, _assets, switches = make_render_screen()
+    game = make_panel_game(3)
+    game.board.seed((8, 0), Tile(Color.NAVY, Shape.TURTLE))
+    game.board.seed((0, 8), WIND_TILE)
+    screen.enter(game)
+    before = snapshot_game(game)
+    layout = compute_layout((1200, 800))
+    surface = pygame.Surface((1200, 800))
+
+    assert screen.update(0.25) is None
+    screen.handle_event(keydown(pygame.K_RETURN))
+    screen.handle_event(keydown(pygame.K_SPACE))
+    screen.handle_event(
+        pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(10, 10))
+    )
+    screen.draw(surface, layout)
+
+    assert switches == []
+    assert snapshot_game(game) == before

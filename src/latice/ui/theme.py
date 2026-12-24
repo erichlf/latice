@@ -7,6 +7,7 @@ class Theme:
     background = (241, 227, 195)
     text = (29, 53, 87)
     accent = (239, 160, 11)
+    disabled = (128, 128, 128)
     margin = MARGIN
     gap = GAP
     title_height = TITLE_HEIGHT
