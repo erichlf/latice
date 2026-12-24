@@ -641,10 +641,13 @@ class GameScreen(Screen):
                 self._pressed_was_selected = False
                 return
             slot = self._slot_at(event.pos)
-            if slot is not None and slot == self.selected_index:
-                if self._pressed_was_selected:
-                    self.selected_index = None
-                    self._clear_feedback()
+            if (
+                slot is not None
+                and slot == self.selected_index
+                and self._pressed_was_selected
+            ):
+                self.selected_index = None
+                self._clear_feedback()
             self._pressed_was_selected = False
 
     def _cancel(self) -> None:

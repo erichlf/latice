@@ -1952,7 +1952,7 @@ def test_game_screen_click_select_then_board_press_places_color_tile():
     tile = Tile(Color.YELLOW, Shape.FEATHER)
     game = make_placement_game(rack_tiles=[tile])
     screen, theme, _assets, switches = make_render_screen()
-    surface, layout = enter_and_draw(screen, game)
+    _surface, layout = enter_and_draw(screen, game)
     slot = rack_slots(layout, theme.gap)[0]
     cell = cell_rect(layout, 4, 4)
 
