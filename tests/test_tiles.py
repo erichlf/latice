@@ -2,7 +2,7 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from latice.tiles import Color, Shape, Tile, WIND_TILE
+from latice.tiles import WIND_TILE, Color, Shape, Tile
 
 
 def test_color_members_in_declared_order():

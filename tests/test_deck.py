@@ -3,7 +3,7 @@ from collections import Counter
 
 import pytest
 
-from latice.tiles import Color, Shape, Tile, WIND_TILE, build_deck, shuffle
+from latice.tiles import WIND_TILE, Color, Shape, Tile, build_deck, shuffle
 
 
 def test_build_deck_has_84_tiles():
