@@ -23,12 +23,14 @@ from latice.ui.layout import GAP, Layout, compute_layout
 from latice.ui.manager import ScreenId, ScreenManager
 from latice.ui.screens import (
     GameScreen,
+    GameStartPayload,
     PendingExchange,
     PendingPlacement,
     PendingWindAction,
     ResultScreen,
     Screen,
     SetupScreen,
+    SetupSnapshot,
 )
 from latice.ui.theme import Theme
 
@@ -937,6 +939,22 @@ def make_invalid_payload(case):
     elif case == "outcome-winner-not-player":
         stub.game_over = True
         stub.outcome = SimpleNamespace(winner=object())
+    elif case == "outcome-missing-reason":
+        stub.game_over = True
+        stub.outcome = SimpleNamespace(winner=make_player("Alice"))
+    elif case == "outcome-reason-missing-name":
+        stub.game_over = True
+        stub.outcome = SimpleNamespace(winner=None, reason=object())
+    elif case == "outcome-reason-unknown-name":
+        stub.game_over = True
+        stub.outcome = SimpleNamespace(
+            winner=None, reason=SimpleNamespace(name="UNKNOWN")
+        )
+    elif case == "outcome-immediate-win-without-winner":
+        stub.game_over = True
+        stub.outcome = SimpleNamespace(
+            winner=None, reason=SimpleNamespace(name="IMMEDIATE_WIN")
+        )
     elif case == "missing-place-tile":
         stub.place_tile = None
     elif case == "missing-is-next-move-free":
@@ -986,6 +1004,10 @@ def make_invalid_payload(case):
         "current-player-missing-name",
         "outcome-missing-winner",
         "outcome-winner-not-player",
+        "outcome-missing-reason",
+        "outcome-reason-missing-name",
+        "outcome-reason-unknown-name",
+        "outcome-immediate-win-without-winner",
         "missing-place-tile",
         "missing-is-next-move-free",
         "missing-end-turn",
@@ -1009,7 +1031,7 @@ def test_game_screen_enter_rejects_invalid_payload_at_entry(case):
     screen, _theme, _assets, _switches = make_render_screen()
     invalid = make_invalid_payload(case)
 
-    with pytest.raises((TypeError, ValueError)):
+    with pytest.raises(TypeError):
         screen.enter(invalid)
 
     assert screen.game is None
@@ -1396,7 +1418,13 @@ def test_setup_mouse_hit_testing_follows_last_drawn_layout():
     click_center(screen, screen._start_rect)
 
     assert calls == [(["Player 1", "Player 2"], 0, None)]
-    assert switches == [(ScreenId.GAME, game)]
+    assert len(switches) == 1
+    screen_id, payload = switches[0]
+    assert screen_id is ScreenId.GAME
+    assert isinstance(payload, GameStartPayload)
+    assert payload.game is game
+    assert payload.game_factory is factory
+    assert payload.snapshot == SetupSnapshot(("Player 1", "Player 2"), 0)
 
 
 def test_setup_draws_four_players_at_800_by_600():
@@ -1610,8 +1638,13 @@ def test_setup_valid_start_calls_factory_and_switches_with_payload():
     press(screen, pygame.K_RETURN)
 
     assert calls == [(["Alice", "Bob"], 1, 42)]
-    assert switches == [(ScreenId.GAME, game)]
-    assert switches[0][1] is game
+    assert len(switches) == 1
+    screen_id, payload = switches[0]
+    assert screen_id is ScreenId.GAME
+    assert isinstance(payload, GameStartPayload)
+    assert payload.game is game
+    assert payload.game_factory is factory
+    assert payload.snapshot == SetupSnapshot(("Alice", "Bob"), 1)
     assert screen.error_message is None
 
 
@@ -2223,6 +2256,53 @@ def assert_panel_buttons_drawn(surface, theme, layout, controls):
         ) == pygame.image.tobytes(expected, "RGB")
 
 
+def apply_scrim(surface):
+    scrim = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
+    scrim.fill((0, 0, 0, 128))
+    surface.blit(scrim, (0, 0))
+
+
+def assert_status_text_dimmed(surface, theme, layout, status_text):
+    expected = _expected_title_screen(theme, layout, "Game", status_text)
+    apply_scrim(expected)
+    title = layout.title_rect
+    right = pygame.Rect(title.right - 300, title.y, 300, title.height)
+    assert (
+        surface.subsurface(right).get_buffer().raw
+        == expected.subsurface(right).get_buffer().raw
+    )
+
+
+def assert_panel_buttons_drawn_dimmed(surface, theme, layout, controls):
+    for (label_text, enabled), button in zip(
+        controls, panel_button_rects(layout, theme)
+    ):
+        expected = expected_button_surface(
+            label_text, theme, button.size, enabled=enabled
+        )
+        apply_scrim(expected)
+        assert pygame.image.tobytes(
+            surface.subsurface(button), "RGB"
+        ) == pygame.image.tobytes(expected, "RGB")
+
+
+def assert_dimmed_accent_blocks(surface, blocks, theme, accent_index=None):
+    accent = dimmed_color(theme.accent)
+    for index, block in enumerate(blocks):
+        expected = index == accent_index
+        for inset in range(2):
+            top = block.y + inset
+            bottom = block.bottom - 1 - inset
+            left = block.x + inset
+            right = block.right - 1 - inset
+            for x in range(block.left, block.right):
+                assert (surface.get_at((x, top))[:3] == accent) is expected
+                assert (surface.get_at((x, bottom))[:3] == accent) is expected
+            for y in range(block.top, block.bottom):
+                assert (surface.get_at((left, y))[:3] == accent) is expected
+                assert (surface.get_at((right, y))[:3] == accent) is expected
+
+
 def expected_status_line_surface(
     text, theme, layout, player_count, width, height
 ):
@@ -2615,16 +2695,15 @@ def test_game_screen_buy_wind_disabled_reasons_draw_disabled_and_ignore_click(
     exchange_enabled = active and bool(game.current_player.pool)
     expected_status = "Alice wins" if game.game_over else "Alice's turn"
 
-    assert_panel_buttons_drawn(
-        surface,
-        theme,
-        layout,
-        [
-            ("End Turn", active),
-            ("Exchange", exchange_enabled),
-            (f"Buy Wind ({game.wind_buyback_cost})", False),
-        ],
-    )
+    controls = [
+        ("End Turn", active),
+        ("Exchange", exchange_enabled),
+        (f"Buy Wind ({game.wind_buyback_cost})", False),
+    ]
+    if game.game_over:
+        assert_panel_buttons_drawn_dimmed(surface, theme, layout, controls)
+    else:
+        assert_panel_buttons_drawn(surface, theme, layout, controls)
 
     click_center(screen, buttons[2])
 
@@ -2634,7 +2713,10 @@ def test_game_screen_buy_wind_disabled_reasons_draw_disabled_and_ignore_click(
     assert screen.selected_index is None
     surface = pygame.Surface(layout.window_size)
     screen.draw(surface, layout)
-    assert_status_text(surface, theme, layout, expected_status)
+    if game.game_over:
+        assert_status_text_dimmed(surface, theme, layout, expected_status)
+    else:
+        assert_status_text(surface, theme, layout, expected_status)
 
 
 class OutcomeNoneGame:
@@ -2680,10 +2762,10 @@ def test_game_screen_game_over_without_winner_draws_game_over_status_and_no_acce
 
     screen.draw(surface, layout)
 
-    assert_status_text(surface, theme, layout, "Game over")
+    assert_status_text_dimmed(surface, theme, layout, "Game over")
     blocks = player_block_rects(layout, theme, 3, 24)
-    assert_accent_blocks(surface, blocks, theme)
-    assert_panel_buttons_drawn(
+    assert_dimmed_accent_blocks(surface, blocks, theme)
+    assert_panel_buttons_drawn_dimmed(
         surface,
         theme,
         layout,
@@ -2727,18 +2809,22 @@ def test_game_screen_game_over_winner_status_accent_and_rack_and_buttons():
 
     screen.draw(surface, layout)
 
-    assert_status_text(surface, theme, layout, "Bob wins")
+    assert_status_text_dimmed(surface, theme, layout, "Bob wins")
     blocks = player_block_rects(layout, theme, 3, 24)
-    assert_accent_blocks(surface, blocks, theme, accent_index=1)
+    assert_dimmed_accent_blocks(surface, blocks, theme, accent_index=1)
     slots = rack_slots(layout, theme.gap)
-    assert surface.get_at(slots[0].center)[:3] == scaled_center(
-        assets.tile(players[0].rack[0]), slots[0], theme.background
+    assert surface.get_at(slots[0].center)[:3] == dimmed_color(
+        scaled_center(
+            assets.tile(players[0].rack[0]), slots[0], theme.background
+        )
     )
     cell = cell_rect(layout, 0, 0)
-    assert surface.get_at(cell.center)[:3] == scaled_center(
-        assets.tile(Tile(Color.RED, Shape.FLOWER)), cell, theme.background
+    assert surface.get_at(cell.center)[:3] == dimmed_color(
+        scaled_center(
+            assets.tile(Tile(Color.RED, Shape.FLOWER)), cell, theme.background
+        )
     )
-    assert_panel_buttons_drawn(
+    assert_panel_buttons_drawn_dimmed(
         surface,
         theme,
         layout,
@@ -2759,9 +2845,9 @@ def test_game_screen_game_over_winner_not_in_players_has_no_accent():
 
     screen.draw(surface, layout)
 
-    assert_status_text(surface, theme, layout, "Zoe wins")
+    assert_status_text_dimmed(surface, theme, layout, "Zoe wins")
     blocks = player_block_rects(layout, theme, 2, 24)
-    assert_accent_blocks(surface, blocks, theme)
+    assert_dimmed_accent_blocks(surface, blocks, theme)
 
 
 @pytest.mark.parametrize(
@@ -3669,10 +3755,20 @@ def test_game_screen_game_over_ignores_mouse_motion_press_release_and_escape():
 
     assert screen.selected_index is None
     assert screen.dragging is False
+    assert screen.pending_action is None
+    assert screen.wind_index is None
+    assert screen.wind_source is None
+    assert screen.exchange_mode is False
+    assert screen.exchange_selection == set()
+    assert screen._feedback_text == ""
     assert place_calls == []
     assert snapshot_game(game) == before
     assert switches == []
-    assert_status_text(surface, theme, layout, "Alice wins")
+    assert screen._overlay_visible() is True
+    assert_status_text_dimmed(surface, theme, layout, "Alice wins")
+    assert surface.get_at(
+        screen._overlay_card_rect(layout).center
+    )[:3] == theme.background
 
 
 def test_game_screen_window_focus_lost_cancels_drag_and_clears_selection():
@@ -4953,16 +5049,15 @@ def test_game_screen_inactive_panel_buttons_disabled_and_ignore_clicks(
     surface = pygame.Surface((1200, 800))
     screen.draw(surface, layout)
     expected_buy_label = "Buy Wind" if game is None else "Buy Wind (3)"
-    assert_panel_buttons_drawn(
-        surface,
-        theme,
-        layout,
-        [
-            ("End Turn", False),
-            ("Exchange", False),
-            (expected_buy_label, False),
-        ],
-    )
+    controls = [
+        ("End Turn", False),
+        ("Exchange", False),
+        (expected_buy_label, False),
+    ]
+    if finished:
+        assert_panel_buttons_drawn_dimmed(surface, theme, layout, controls)
+    else:
+        assert_panel_buttons_drawn(surface, theme, layout, controls)
     before = snapshot_game(game) if game is not None else None
     buttons = panel_button_rects(layout, theme)
 
@@ -5565,7 +5660,7 @@ def test_game_screen_winning_wind_play_ends_game_and_disables_panel():
     alice = make_player("Alice", rack=[WIND_TILE], pool=[])
     game = Game(board, [alice, make_player("Bob")], 0)
     screen, theme, _assets, _switches = make_render_screen()
-    baseline, layout = enter_and_draw(screen, game)
+    _surface, layout = enter_and_draw(screen, game)
     slot = rack_slots(layout, theme.gap)[0]
 
     click(screen, slot.center)
@@ -5578,11 +5673,14 @@ def test_game_screen_winning_wind_play_ends_game_and_disables_panel():
     assert screen.wind_index is None
     assert screen.wind_source is None
     assert screen.selected_index is None
+    assert screen.dragging is False
     assert screen.pending_action is None
+    assert screen.exchange_mode is False
+    assert screen.exchange_selection == set()
     surface = pygame.Surface(layout.window_size)
     screen.draw(surface, layout)
-    assert_status_text(surface, theme, layout, "Alice wins")
-    assert_panel_buttons_drawn(
+    assert_status_text_dimmed(surface, theme, layout, "Alice wins")
+    assert_panel_buttons_drawn_dimmed(
         surface,
         theme,
         layout,
@@ -5592,7 +5690,11 @@ def test_game_screen_winning_wind_play_ends_game_and_disables_panel():
             ("Buy Wind (3)", False),
         ],
     )
-    assert_board_wind_outlines(surface, baseline, layout, theme, set())
+    card = screen._overlay_card_rect(layout)
+    assert surface.get_at(card.center)[:3] == theme.background
+    assert surface.get_at((0, 0))[:3] == dimmed_color(theme.background)
+    cell = cell_rect(layout, 0, 0)
+    assert surface.get_at(cell.topleft)[:3] == dimmed_color(theme.text)
 
 
 @pytest.mark.parametrize(
@@ -5658,3 +5760,597 @@ def test_game_screen_wind_cancel_paths_at_each_stage(
     )
     assert_board_wind_outlines(surface, baseline, layout, theme, set())
     assert surface.get_at(slots[0].topleft)[:3] != theme.accent
+
+
+def dimmed_color(color, alpha=128):
+    surface = pygame.Surface((1, 1))
+    surface.fill(color)
+    overlay = pygame.Surface((1, 1), pygame.SRCALPHA)
+    overlay.fill((0, 0, 0, alpha))
+    surface.blit(overlay, (0, 0))
+    return surface.get_at((0, 0))[:3]
+
+
+def make_finished_game(players, winner, reason):
+    game = Game(Board(), players, 0)
+    game._outcome = Outcome(winner, reason)
+    return game
+
+
+def tile():
+    return Tile(Color.YELLOW, Shape.FEATHER)
+
+
+def test_game_screen_overlay_immediate_win_content():
+    players = [
+        make_player("Alice", pool=[], rack=[]),
+        make_player("Bob", pool=[tile(), tile()], rack=[tile()]),
+        make_player("Cara", pool=[], rack=[tile()]),
+    ]
+    game = make_finished_game(players, players[0], EndReason.IMMEDIATE_WIN)
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(game)
+
+    assert screen._overlay_visible() is True
+    assert screen._overlay_heading() == "Alice wins"
+    assert screen._overlay_reason() == "Alice ran out of tiles."
+    assert screen._overlay_count_lines() == [
+        "Alice — 0 tiles left",
+        "Bob — 3 tiles left",
+        "Cara — 1 tile left",
+    ]
+
+
+def test_game_screen_overlay_forced_pass_win_content():
+    players = [
+        make_player("Alice", pool=[tile()], rack=[tile()]),
+        make_player("Bob", pool=[tile()], rack=[tile(), tile(), tile()]),
+        make_player("Cara", pool=[tile(), tile()], rack=[tile(), tile(), tile()]),
+    ]
+    game = make_finished_game(players, players[0], EndReason.FORCED_PASS)
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(game)
+
+    assert screen._overlay_visible() is True
+    assert screen._overlay_heading() == "Alice wins"
+    assert screen._overlay_reason() == (
+        "No moves remain. Alice has the fewest tiles left."
+    )
+    assert screen._overlay_count_lines() == [
+        "Alice — 2 tiles left",
+        "Bob — 4 tiles left",
+        "Cara — 5 tiles left",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("player_count", "heading", "reason"),
+    [
+        (
+            3,
+            "Alice and Bob tie",
+            "No moves remain. Alice and Bob have the fewest tiles left.",
+        ),
+        (
+            4,
+            "Alice, Bob, and Cara tie",
+            "No moves remain. Alice, Bob, and Cara have the fewest tiles left.",
+        ),
+    ],
+)
+def test_game_screen_overlay_forced_pass_tie_content(
+    player_count, heading, reason
+):
+    players = [
+        make_player(
+            name,
+            pool=[] if index < player_count - 1 else [tile()] * 4,
+            rack=[tile()] if index < player_count - 1 else [],
+        )
+        for index, name in enumerate(
+            ["Alice", "Bob", "Cara", "Dana"][:player_count]
+        )
+    ]
+    game = make_finished_game(players, None, EndReason.FORCED_PASS)
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(game)
+
+    assert screen._overlay_visible() is True
+    assert screen._overlay_heading() == heading
+    assert screen._overlay_reason() == reason
+    assert screen._overlay_count_lines()[:2] == [
+        "Alice — 1 tile left",
+        "Bob — 1 tile left",
+    ]
+    assert len(screen._overlay_count_lines()) == player_count
+
+
+def test_game_screen_overlay_heading_uses_outcome_winner_outside_players():
+    players = [
+        make_player("Alice", pool=[], rack=[tile()]),
+        make_player("Bob", pool=[], rack=[tile(), tile()]),
+    ]
+    game = make_finished_game(
+        players, make_player("Zoe"), EndReason.IMMEDIATE_WIN
+    )
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(game)
+
+    assert screen._overlay_heading() == "Zoe wins"
+    assert screen._overlay_reason() == "Zoe ran out of tiles."
+    assert screen._overlay_count_lines() == [
+        "Alice — 1 tile left",
+        "Bob — 2 tiles left",
+    ]
+
+
+def test_game_screen_no_overlay_unless_game_over_and_outcome_both_set():
+    screen, theme, _assets, _switches = make_render_screen()
+    outcome_only = GameStub()
+    outcome_only.game_over = False
+    outcome_only.outcome = Outcome(make_player("Alice"), EndReason.FORCED_PASS)
+    screen.enter(outcome_only)
+    layout = compute_layout((1200, 800))
+    surface = pygame.Surface((1200, 800))
+    screen.draw(surface, layout)
+
+    assert screen._overlay_visible() is False
+    assert surface.get_at((0, 0))[:3] == theme.background
+
+    game_over_only = GameStub()
+    game_over_only.game_over = True
+    game_over_only.outcome = None
+    screen.enter(game_over_only)
+    surface = pygame.Surface((1200, 800))
+    screen.draw(surface, layout)
+
+    assert screen._overlay_visible() is False
+    assert surface.get_at((0, 0))[:3] == theme.background
+
+
+def test_game_screen_overlay_entered_finished_is_drawn_once_and_stays_put():
+    players = [
+        make_player("Alice", pool=[], rack=[]),
+        make_player("Bob", pool=[], rack=[tile()]),
+    ]
+    game = make_finished_game(players, players[0], EndReason.FORCED_PASS)
+    screen, theme, _assets, switches = make_render_screen()
+    screen.enter(game)
+    layout = compute_layout((1200, 800))
+    first = pygame.Surface((1200, 800))
+    screen.draw(first, layout)
+    screen.update(0.25)
+    screen.update(0.25)
+    second = pygame.Surface((1200, 800))
+    screen.draw(second, layout)
+
+    assert switches == []
+    assert screen.game is game
+    assert screen._overlay_visible() is True
+    assert first.get_at((0, 0))[:3] == dimmed_color(theme.background)
+    assert pygame.image.tobytes(first, "RGB") == pygame.image.tobytes(
+        second, "RGB"
+    )
+    screen.draw(second, layout)
+    assert switches == []
+
+
+def test_game_screen_overlay_card_geometry_and_fit_at_800_by_600():
+    players = [
+        make_player(
+            name,
+            pool=[tile()] * index,
+            rack=[tile()] if index != 2 else [],
+        )
+        for index, name in enumerate(["Alice", "Bob", "Cara", "Dana"])
+    ]
+    game = make_finished_game(players, players[0], EndReason.FORCED_PASS)
+    screen, theme, _assets, _switches = make_render_screen()
+    screen.enter(game)
+
+    for size in [(800, 600), (1200, 800), (1600, 1000)]:
+        layout = compute_layout(size)
+        card = screen._overlay_card_rect(layout)
+        buttons = screen._overlay_buttons(layout)
+        assert card.center == layout.content_rect.center
+        assert layout.content_rect.contains(card)
+        assert len(buttons) == 2
+        assert [button.label for button in buttons] == [
+            "New Game",
+            "Return to Setup",
+        ]
+        first, second = buttons[0].rect, buttons[1].rect
+        assert first.left == card.left + 24
+        assert second.right == card.right - 24
+        assert first.right < second.left
+        assert not first.colliderect(second)
+        assert first.bottom == card.bottom - 24
+        assert second.bottom == card.bottom - 24
+        assert card.contains(first) and card.contains(second)
+        assert layout.content_rect.contains(first)
+        assert layout.content_rect.contains(second)
+        assert len(screen._overlay_count_lines()) == 4
+
+        surface = pygame.Surface(size)
+        screen.draw(surface, layout)
+        assert surface.get_at(card.center)[:3] == theme.background
+        assert surface.get_at((0, 0))[:3] == dimmed_color(theme.background)
+
+
+def test_game_screen_overlay_blocks_input_outside_buttons():
+    tile_a = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(rack_tiles=[tile_a])
+    game._outcome = Outcome(game.players[0], EndReason.IMMEDIATE_WIN)
+    place_calls = spy_place_tile(game)
+    screen, theme, _assets, switches = make_render_screen()
+    surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    cell = cell_rect(layout, 4, 4)
+    card = screen._overlay_card_rect(layout)
+    buttons = screen._overlay_buttons(layout)
+    panel_buttons = panel_button_rects(layout, theme)
+    before = snapshot_game(game)
+
+    click(screen, slot.center)
+    release(screen, slot.center)
+    motion(screen, cell.center)
+    click(screen, cell.center)
+    release(screen, cell.center)
+    click(screen, cell.center, button=3)
+    for panel_button in panel_buttons:
+        click_center(screen, panel_button)
+    click(screen, (5, 5))
+    click_center(screen, card)
+    for button in buttons:
+        click_center(screen, button.rect, button=2)
+        click_center(screen, button.rect, button=3)
+        release(screen, button.rect.center)
+    for key in (
+        pygame.K_RETURN,
+        pygame.K_SPACE,
+        pygame.K_TAB,
+        pygame.K_ESCAPE,
+        pygame.K_a,
+    ):
+        screen.handle_event(keydown(key))
+    screen.draw(surface, layout)
+
+    assert screen.selected_index is None
+    assert screen.dragging is False
+    assert screen.pending_action is None
+    assert screen.wind_index is None
+    assert screen.wind_source is None
+    assert screen.exchange_mode is False
+    assert screen.exchange_selection == set()
+    assert screen._feedback_text == ""
+    assert place_calls == []
+    assert snapshot_game(game) == before
+    assert switches == []
+    assert len(buttons) == 2
+
+
+def test_game_screen_winning_place_action_leaves_no_residual_input_state():
+    tile_a = Tile(Color.YELLOW, Shape.FEATHER)
+    alice = make_player("Alice", rack=[tile_a], pool=[])
+    bob = make_player("Bob", rack=[tile()], pool=[tile()])
+    game = Game(Board(), [alice, bob], 0)
+    screen, theme, _assets, switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+
+    click(screen, slot.center)
+    assert screen.selected_index == 0
+    assert screen.dragging is True
+    motion(screen, cell_rect(layout, 4, 4).center)
+    release(screen, cell_rect(layout, 4, 4).center)
+
+    assert game.game_over is True
+    assert game.outcome.winner is alice
+    assert screen.selected_index is None
+    assert screen.dragging is False
+    assert screen.pending_action is None
+    assert screen.wind_index is None
+    assert screen.wind_source is None
+    assert screen.exchange_mode is False
+    assert screen.exchange_selection == set()
+    assert screen._feedback_text == ""
+    assert switches == []
+
+
+def test_game_screen_return_to_setup_button_switches_without_payload():
+    players = [make_player("Alice", rack=[tile()]), make_player("Bob")]
+    game = make_finished_game(players, players[0], EndReason.FORCED_PASS)
+    screen, _theme, _assets, switches = make_render_screen()
+    screen.enter(game)
+    layout = compute_layout((1200, 800))
+    return_button = screen._overlay_buttons(layout)[1]
+
+    click_center(screen, return_button.rect)
+
+    assert switches == [(ScreenId.SETUP, None)]
+
+
+def test_game_screen_new_game_disabled_without_context_and_return_still_works():
+    players = [make_player("Alice", rack=[tile()]), make_player("Bob")]
+    game = make_finished_game(players, players[0], EndReason.FORCED_PASS)
+    screen, theme, _assets, switches = make_render_screen()
+    screen.enter(game)
+    surface, layout = draw_screen(screen)
+    new_button, return_button = screen._overlay_buttons(layout)
+    before = snapshot_game(game)
+
+    assert new_button.enabled is False
+    assert return_button.enabled is True
+    assert surface.get_at(new_button.rect.topleft)[:3] == theme.disabled
+
+    click_center(screen, new_button.rect)
+    assert screen.game is game
+    assert snapshot_game(game) == before
+    assert switches == []
+    assert screen._overlay_visible() is True
+
+    click_center(screen, return_button.rect)
+    assert switches == [(ScreenId.SETUP, None)]
+
+
+def test_game_screen_new_game_replaces_finished_game_and_resets_input_state():
+    players = [make_player("Alice", rack=[tile()]), make_player("Bob")]
+    old_game = make_finished_game(players, players[0], EndReason.FORCED_PASS)
+    new_game = Game(Board(), [make_player("Alice"), make_player("Bob")], 0)
+    calls = []
+
+    def factory(names, starting_player_index, seed):
+        calls.append((names, starting_player_index, seed))
+        return new_game
+
+    screen, _theme, _assets, switches = make_render_screen()
+    screen.enter(
+        GameStartPayload(
+            old_game, factory, SetupSnapshot(("Alice", "Bob"), 1)
+        )
+    )
+    screen.selected_index = 1
+    screen.dragging = True
+    screen._pressed_was_selected = True
+    screen._hover_pos = (10, 10)
+    screen._feedback_text = "old"
+    screen._feedback_time = 2.0
+    screen.exchange_mode = True
+    screen.exchange_selection = {1}
+    screen.pending_action = PendingPlacement(0, (4, 4))
+    screen.wind_index = 0
+    screen.wind_source = (4, 4)
+    layout = compute_layout((1200, 800))
+    new_button = screen._overlay_buttons(layout)[0]
+
+    assert new_button.enabled is True
+    click_center(screen, new_button.rect)
+
+    assert calls == [(["Alice", "Bob"], 1, None)]
+    assert isinstance(calls[0][0], list)
+    assert screen.game is new_game
+    assert screen._overlay_visible() is False
+    assert screen.selected_index is None
+    assert screen.dragging is False
+    assert screen._pressed_was_selected is False
+    assert screen._hover_pos is None
+    assert screen._feedback_text == ""
+    assert screen._feedback_time == 0.0
+    assert screen.exchange_mode is False
+    assert screen.exchange_selection == set()
+    assert screen.pending_action is None
+    assert screen.wind_index is None
+    assert screen.wind_source is None
+    assert screen._game_factory is factory
+    assert screen._setup_snapshot == SetupSnapshot(("Alice", "Bob"), 1)
+    assert switches == []
+
+
+@pytest.mark.parametrize("failure", ["raises", "invalid-object", "none"])
+def test_game_screen_new_game_failure_keeps_state_and_retries(failure):
+    players = [make_player("Alice", rack=[tile()]), make_player("Bob")]
+    old_game = make_finished_game(players, players[0], EndReason.FORCED_PASS)
+    new_game = Game(Board(), [make_player("Alice"), make_player("Bob")], 0)
+    calls = []
+
+    def factory(names, starting_player_index, seed):
+        calls.append((list(names), starting_player_index, seed))
+        if len(calls) == 1:
+            if failure == "raises":
+                raise RuntimeError("boom")
+            if failure == "none":
+                return None
+            return object()
+        return new_game
+
+    screen, theme, _assets, switches = make_render_screen()
+    screen.enter(
+        GameStartPayload(
+            old_game, factory, SetupSnapshot(("Alice", "Bob"), 0)
+        )
+    )
+    layout = compute_layout((1200, 800))
+    new_button = screen._overlay_buttons(layout)[0]
+    before = snapshot_game(old_game)
+
+    click_center(screen, new_button.rect)
+
+    assert len(calls) == 1
+    assert screen.game is old_game
+    assert screen._overlay_visible() is True
+    assert snapshot_game(old_game) == before
+    assert screen.selected_index is None
+    assert screen.pending_action is None
+    assert switches == []
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert surface.get_at((0, 0))[:3] == dimmed_color(theme.background)
+    card = screen._overlay_card_rect(layout)
+    assert surface.get_at(card.center)[:3] == theme.background
+
+    click_center(screen, new_button.rect)
+
+    assert len(calls) == 2
+    assert calls[1] == (["Alice", "Bob"], 0, None)
+    assert screen.game is new_game
+    assert screen._overlay_visible() is False
+
+
+def test_game_screen_failed_enter_keeps_existing_game_and_context():
+    players = [make_player("Alice", rack=[tile()]), make_player("Bob")]
+    old_game = make_finished_game(players, players[0], EndReason.FORCED_PASS)
+    new_game = Game(Board(), [make_player("Alice"), make_player("Bob")], 0)
+    snapshot = SetupSnapshot(("Alice", "Bob"), 0)
+
+    def factory(_names, _index, _seed):
+        return new_game
+
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(GameStartPayload(old_game, factory, snapshot))
+
+    with pytest.raises(TypeError):
+        screen.enter(object())
+
+    assert screen.game is old_game
+    assert screen._overlay_visible() is True
+    assert screen._game_factory is factory
+    assert screen._setup_snapshot == snapshot
+    new_button = screen._overlay_buttons(compute_layout((1200, 800)))[0]
+    assert new_button.enabled is True
+
+
+def test_game_screen_plain_game_enter_clears_factory_and_snapshot():
+    players = [make_player("Alice", rack=[tile()]), make_player("Bob")]
+    finished_game = make_finished_game(
+        players, players[0], EndReason.FORCED_PASS
+    )
+    new_game = Game(Board(), [make_player("Alice"), make_player("Bob")], 0)
+
+    def factory(_names, _index, _seed):
+        return new_game
+
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(
+        GameStartPayload(
+            finished_game, factory, SetupSnapshot(("Alice", "Bob"), 0)
+        )
+    )
+
+    screen.enter(new_game)
+
+    assert screen.game is new_game
+    assert screen._game_factory is None
+    assert screen._setup_snapshot is None
+    assert (
+        screen._overlay_buttons(compute_layout((1200, 800)))[0].enabled
+        is False
+    )
+
+
+def test_game_screen_overlay_buttons_follow_resize():
+    players = [make_player("Alice", rack=[tile()]), make_player("Bob")]
+    game = make_finished_game(players, players[0], EndReason.FORCED_PASS)
+    screen, _theme, _assets, switches = make_render_screen()
+    screen.enter(game)
+    draw_screen(screen, (1200, 800))
+    old_layout = compute_layout((1200, 800))
+    old_return = screen._overlay_buttons(old_layout)[1].rect
+    new_layout = compute_layout((800, 600))
+
+    screen.layout_changed(new_layout)
+    new_return = screen._overlay_buttons(new_layout)[1].rect
+    assert new_return != old_return
+    assert screen._overlay_card_rect(new_layout).center == (
+        new_layout.content_rect.center
+    )
+
+    click_center(screen, old_return)
+    assert switches == []
+
+    surface = pygame.Surface((800, 600))
+    screen.draw(surface, new_layout)
+    assert surface.get_at(
+        screen._overlay_card_rect(new_layout).center
+    )[:3] == screen.theme.background
+    click_center(screen, new_return)
+    assert switches == [(ScreenId.SETUP, None)]
+
+
+def test_app_new_game_after_setup_uses_factory_snapshot_and_seed_none():
+    first_players = [
+        make_player("Alice", pool=[], rack=[tile()]),
+        make_player("Bob", pool=[], rack=[tile(), tile()]),
+    ]
+    first_game = make_finished_game(
+        first_players, first_players[0], EndReason.FORCED_PASS
+    )
+    second_game = Game(
+        Board(), [make_player("Alice"), make_player("Bob")], 0
+    )
+    calls = []
+
+    def factory(names, starting_player_index, seed):
+        calls.append((names, starting_player_index, seed))
+        if len(calls) == 1:
+            return first_game
+        return second_game
+
+    app = App(game_factory=factory, seed=42)
+    setup = app.manager.current_screen
+    setup.name_1 = " Alice "
+    setup.name_2 = " Bob "
+    setup.starting_player_index = 1
+    setup.focused_control = "start"
+    assert app.step(events=[keydown(pygame.K_RETURN)]) is True
+    assert calls == [(["Alice", "Bob"], 1, 42)]
+    assert app.manager.current_screen_id is ScreenId.GAME
+    screen = app.manager.current_screen
+    assert screen.game is first_game
+    assert screen._overlay_visible() is True
+
+    new_button = screen._overlay_buttons(app.layout)[0]
+    screen.handle_event(
+        pygame.event.Event(
+            pygame.MOUSEBUTTONDOWN, button=1, pos=new_button.rect.center
+        )
+    )
+
+    assert calls == [
+        (["Alice", "Bob"], 1, 42),
+        (["Alice", "Bob"], 1, None),
+    ]
+    assert screen.game is second_game
+    assert screen._overlay_visible() is False
+
+
+def test_app_return_to_setup_from_game_overlay_resets_setup_form():
+    players = [make_player("Alice", rack=[tile()]), make_player("Bob")]
+    game = make_finished_game(players, players[0], EndReason.FORCED_PASS)
+    app = App(game_factory=lambda _names, _index, _seed: game)
+    setup = app.manager.current_screen
+    assert app.step(events=start_setup_events()) is True
+    setup.player_count = 4
+    setup.name_1 = "Other"
+    setup.starting_player_index = 2
+    setup.error_message = "old"
+    screen = app.manager.current_screen
+    assert screen._overlay_visible() is True
+    return_button = screen._overlay_buttons(app.layout)[1]
+
+    screen.handle_event(
+        pygame.event.Event(
+            pygame.MOUSEBUTTONDOWN, button=1, pos=return_button.rect.center
+        )
+    )
+
+    assert app.manager.current_screen_id is ScreenId.SETUP
+    setup = app.manager.current_screen
+    assert setup.player_count == 2
+    assert (setup.name_1, setup.name_2, setup.name_3, setup.name_4) == (
+        "Player 1",
+        "Player 2",
+        "Player 3",
+        "Player 4",
+    )
+    assert setup.starting_player_index == 0
+    assert setup.error_message is None

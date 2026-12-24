@@ -41,6 +41,25 @@ START_BUTTON_HEIGHT = 44
 ERROR_HEIGHT = 24
 ERROR_GAP = 32
 PANEL_FONT_SIZES = (24, 22, 20, 18, 16, 14, 12, 10)
+OVERLAY_CARD_WIDTH = 480
+OVERLAY_CARD_HEIGHT = 260
+OVERLAY_PADDING = 24
+OVERLAY_BUTTON_GAP = 12
+OVERLAY_BUTTON_HEIGHT = 40
+OVERLAY_BUTTON_WIDTH = (
+    OVERLAY_CARD_WIDTH - 2 * OVERLAY_PADDING - OVERLAY_BUTTON_GAP
+) // 2
+OVERLAY_HEADING_FONT_SIZE = 32
+OVERLAY_TEXT_FONT_SIZE = 22
+OVERLAY_HEADING_TOP = 24
+OVERLAY_HEADING_HEIGHT = 32
+OVERLAY_REASON_TOP = 60
+OVERLAY_REASON_HEIGHT = 24
+OVERLAY_COUNT_TOP = 88
+OVERLAY_COUNT_HEIGHT = 18
+OVERLAY_SCRIM_RGBA = (0, 0, 0, 128)
+REASON_IMMEDIATE_WIN = "IMMEDIATE_WIN"
+REASON_FORCED_PASS = "FORCED_PASS"
 BUTTON_HEIGHT = 40
 BUTTON_ROWS = 3
 BUTTON_STACK_HEIGHT = BUTTON_ROWS * BUTTON_HEIGHT + (BUTTON_ROWS - 1) * GAP
@@ -101,8 +120,13 @@ class PlayerProtocol(Protocol):
     halfstones: int
 
 
+class OutcomeReasonProtocol(Protocol):
+    name: str
+
+
 class OutcomeProtocol(Protocol):
     winner: PlayerProtocol | None
+    reason: OutcomeReasonProtocol
 
 
 class GameProtocol(Protocol):
@@ -161,6 +185,32 @@ class PanelControl:
     label: str
     enabled: bool
     action: PanelAction
+
+
+class OverlayAction(Enum):
+    NEW_GAME = auto()
+    RETURN_TO_SETUP = auto()
+
+
+@dataclass(frozen=True)
+class OverlayButton:
+    rect: pygame.Rect
+    label: str
+    enabled: bool
+    action: OverlayAction
+
+
+@dataclass(frozen=True)
+class SetupSnapshot:
+    names: tuple[str, ...]
+    starting_player_index: int
+
+
+@dataclass(frozen=True)
+class GameStartPayload:
+    game: object
+    game_factory: GameFactory
+    snapshot: SetupSnapshot
 
 
 @dataclass(frozen=True)
@@ -461,7 +511,11 @@ class SetupScreen(Screen):
             for slot in range(1, self.player_count + 1)
         ]
         game = self.game_factory(names, self.starting_player_index, self.seed)
-        self.switch_to(ScreenId.GAME, game)
+        snapshot = SetupSnapshot(tuple(names), self.starting_player_index)
+        self.switch_to(
+            ScreenId.GAME,
+            GameStartPayload(game, self.game_factory, snapshot),
+        )
         self._stop_text_input()
 
     def _handle_key_down(self, event: pygame.event.Event) -> None:
@@ -616,6 +670,8 @@ class GameScreen(Screen):
     ) -> None:
         super().__init__(theme, assets, switch_to)
         self.game: GameProtocol | None = None
+        self._game_factory: GameFactory | None = None
+        self._setup_snapshot: SetupSnapshot | None = None
         self._layout = compute_layout((1200, 800))
         self._scaled_cache: dict[
             tuple[pygame.Surface, tuple[int, int]], pygame.Surface
@@ -693,12 +749,34 @@ class GameScreen(Screen):
         if outcome is not None:
             if not hasattr(outcome, "winner"):
                 raise TypeError("game payload outcome must provide winner")
-            if outcome.winner is not None:
-                GameScreen._validate_player(outcome.winner, "outcome winner")
+            winner = outcome.winner
+            if winner is not None:
+                GameScreen._validate_player(winner, "outcome winner")
+            if not hasattr(outcome, "reason"):
+                raise TypeError("game payload outcome must provide reason")
+            reason_name = getattr(outcome.reason, "name", None)
+            if reason_name not in (REASON_IMMEDIATE_WIN, REASON_FORCED_PASS):
+                raise TypeError(
+                    "game payload outcome reason must be an end reason"
+                )
+            if reason_name == REASON_IMMEDIATE_WIN and winner is None:
+                raise TypeError(
+                    "game payload outcome immediate win must have a winner"
+                )
 
     def enter(self, payload: object | None = None) -> None:
-        self._validate_game_payload(payload)
-        self.game = payload  # type: ignore[assignment]
+        if isinstance(payload, GameStartPayload):
+            game = payload.game
+            game_factory = payload.game_factory
+            snapshot = payload.snapshot
+        else:
+            game = payload
+            game_factory = None
+            snapshot = None
+        self._validate_game_payload(game)
+        self.game = game  # type: ignore[assignment]
+        self._game_factory = game_factory
+        self._setup_snapshot = snapshot
         self._reset_input_state()
 
     def layout_changed(self, layout: Layout) -> None:
@@ -725,6 +803,158 @@ class GameScreen(Screen):
             return None
         outcome = game.outcome
         return None if outcome is None else outcome.winner
+
+    def _overlay_visible(self) -> bool:
+        game = self.game
+        return (
+            game is not None
+            and game.game_over
+            and game.outcome is not None
+        )
+
+    @staticmethod
+    def _remaining_count(player: PlayerProtocol) -> int:
+        return len(player.pool) + len(player.rack)
+
+    def _tied_players(self) -> list[PlayerProtocol]:
+        game = self.game
+        if game is None:
+            return []
+        players = list(game.players)
+        if not players:
+            return []
+        lowest = min(self._remaining_count(player) for player in players)
+        return [
+            player
+            for player in players
+            if self._remaining_count(player) == lowest
+        ]
+
+    @staticmethod
+    def _format_names(names: Sequence[str]) -> str:
+        if not names:
+            return ""
+        if len(names) == 1:
+            return names[0]
+        if len(names) == 2:
+            return f"{names[0]} and {names[1]}"
+        return ", ".join(names[:-1]) + f", and {names[-1]}"
+
+    def _overlay_heading(self) -> str:
+        game = self.game
+        if game is None or game.outcome is None:
+            return ""
+        winner = game.outcome.winner
+        if winner is not None:
+            return f"{winner.name} wins"
+        tied = [player.name for player in self._tied_players()]
+        return f"{self._format_names(tied)} tie"
+
+    def _overlay_reason(self) -> str:
+        game = self.game
+        if game is None or game.outcome is None:
+            return ""
+        outcome = game.outcome
+        if getattr(outcome.reason, "name", None) == REASON_IMMEDIATE_WIN:
+            winner = outcome.winner
+            name = "" if winner is None else winner.name
+            return f"{name} ran out of tiles."
+        tied = [player.name for player in self._tied_players()]
+        if outcome.winner is not None:
+            return (
+                f"No moves remain. {outcome.winner.name} has the fewest "
+                "tiles left."
+            )
+        return (
+            f"No moves remain. {self._format_names(tied)} have the fewest "
+            "tiles left."
+        )
+
+    def _overlay_count_lines(self) -> list[str]:
+        game = self.game
+        if game is None:
+            return []
+        lines = []
+        for player in game.players:
+            count = self._remaining_count(player)
+            unit = "tile" if count == 1 else "tiles"
+            lines.append(f"{player.name} — {count} {unit} left")
+        return lines
+
+    def _overlay_card_rect(self, layout: Layout) -> pygame.Rect:
+        card = pygame.Rect(
+            0, 0, OVERLAY_CARD_WIDTH, OVERLAY_CARD_HEIGHT
+        )
+        card.center = layout.content_rect.center
+        return card
+
+    def _can_start_new_game(self) -> bool:
+        return (
+            self._game_factory is not None
+            and self._setup_snapshot is not None
+        )
+
+    def _overlay_buttons(self, layout: Layout) -> list[OverlayButton]:
+        card = self._overlay_card_rect(layout)
+        top = card.bottom - OVERLAY_PADDING - OVERLAY_BUTTON_HEIGHT
+        new_rect = pygame.Rect(
+            card.x + OVERLAY_PADDING,
+            top,
+            OVERLAY_BUTTON_WIDTH,
+            OVERLAY_BUTTON_HEIGHT,
+        )
+        return_rect = pygame.Rect(
+            new_rect.right + OVERLAY_BUTTON_GAP,
+            top,
+            OVERLAY_BUTTON_WIDTH,
+            OVERLAY_BUTTON_HEIGHT,
+        )
+        return [
+            OverlayButton(
+                new_rect,
+                "New Game",
+                self._can_start_new_game(),
+                OverlayAction.NEW_GAME,
+            ),
+            OverlayButton(
+                return_rect,
+                "Return to Setup",
+                True,
+                OverlayAction.RETURN_TO_SETUP,
+            ),
+        ]
+
+    def _handle_overlay_press(self, pos: tuple[int, int]) -> None:
+        for button in self._overlay_buttons(self._layout):
+            if button.rect.collidepoint(pos):
+                if button.enabled:
+                    self._run_overlay_action(button.action)
+                return
+
+    def _run_overlay_action(self, action: OverlayAction) -> None:
+        if action is OverlayAction.NEW_GAME:
+            self._start_new_game()
+        elif action is OverlayAction.RETURN_TO_SETUP:
+            self.switch_to(ScreenId.SETUP)
+        else:
+            raise AssertionError(f"unknown overlay action: {action}")
+
+    def _start_new_game(self) -> None:
+        game_factory = self._game_factory
+        snapshot = self._setup_snapshot
+        if game_factory is None or snapshot is None:
+            return
+        try:
+            new_game = game_factory(
+                list(snapshot.names), snapshot.starting_player_index, None
+            )
+            if new_game is None:
+                return
+            self._validate_game_payload(new_game)
+        except Exception:
+            return
+        self.game = new_game  # type: ignore[assignment]
+        self._reset_input_state()
 
     def update(self, dt: float) -> None:
         if self._feedback_time > 0:
@@ -898,6 +1128,12 @@ class GameScreen(Screen):
             return
         game = self.game
         if game is None or game.game_over:
+            if (
+                self._overlay_visible()
+                and event.type == pygame.MOUSEBUTTONDOWN
+                and event.button == 1
+            ):
+                self._handle_overlay_press(event.pos)
             return
         if event.type in (
             pygame.MOUSEMOTION,
@@ -1578,6 +1814,74 @@ class GameScreen(Screen):
         self._draw_board(surface, layout)
         self._draw_rack(surface, layout)
         self._draw_panel(surface, layout)
+        self._draw_overlay(surface, layout)
+
+    def _draw_overlay(
+        self, surface: pygame.Surface, layout: Layout
+    ) -> None:
+        if not self._overlay_visible():
+            return
+        scrim = pygame.Surface(layout.window_size, pygame.SRCALPHA)
+        scrim.fill(OVERLAY_SCRIM_RGBA)
+        surface.blit(scrim, (0, 0))
+        card = self._overlay_card_rect(layout)
+        pygame.draw.rect(surface, self.theme.background, card)
+        pygame.draw.rect(surface, self.theme.text, card, width=2)
+        inner_x = card.x + OVERLAY_PADDING
+        inner_width = card.width - 2 * OVERLAY_PADDING
+        heading_font = self.theme.get_font(OVERLAY_HEADING_FONT_SIZE)
+        text_font = self.theme.get_font(OVERLAY_TEXT_FONT_SIZE)
+        self._blit_text(
+            surface,
+            heading_font,
+            self._overlay_heading(),
+            self.theme.text,
+            pygame.Rect(
+                inner_x,
+                card.y + OVERLAY_HEADING_TOP,
+                inner_width,
+                OVERLAY_HEADING_HEIGHT,
+            ),
+        )
+        self._blit_text(
+            surface,
+            text_font,
+            self._overlay_reason(),
+            self.theme.text,
+            pygame.Rect(
+                inner_x,
+                card.y + OVERLAY_REASON_TOP,
+                inner_width,
+                OVERLAY_REASON_HEIGHT,
+            ),
+        )
+        for index, line in enumerate(self._overlay_count_lines()):
+            self._blit_text(
+                surface,
+                text_font,
+                line,
+                self.theme.text,
+                pygame.Rect(
+                    inner_x,
+                    card.y + OVERLAY_COUNT_TOP + index * OVERLAY_COUNT_HEIGHT,
+                    inner_width,
+                    OVERLAY_COUNT_HEIGHT,
+                ),
+            )
+        for button in self._overlay_buttons(layout):
+            color = (
+                self.theme.text if button.enabled else self.theme.disabled
+            )
+            pygame.draw.rect(surface, color, button.rect, width=2)
+            label = self._fit_text(
+                text_font, button.label, button.rect.width - 8
+            )
+            if label:
+                rendered = text_font.render(label, True, color)
+                surface.blit(
+                    rendered,
+                    rendered.get_rect(center=button.rect.center),
+                )
 
 
 class ResultScreen(Screen):
