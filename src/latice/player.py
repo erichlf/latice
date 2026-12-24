@@ -47,7 +47,7 @@ class Player:
         return len(self.pool) + len(self.rack)
 
 
-def standard_setup(names: Sequence[str], rng: random.Random) -> list[Player]:
+def _validate_setup(names: Sequence[str], rng: random.Random) -> list[str]:
     if not isinstance(rng, random.Random):
         raise TypeError("rng must be a random.Random instance")
     if isinstance(names, (str, bytes)) or not isinstance(names, Sequence):
@@ -66,10 +66,34 @@ def standard_setup(names: Sequence[str], rng: random.Random) -> list[Player]:
         stripped_names.append(stripped)
     if len(set(stripped_names)) != len(stripped_names):
         raise ValueError("player names must be unique")
+    return stripped_names
+
+
+def standard_setup(names: Sequence[str], rng: random.Random) -> list[Player]:
+    stripped_names = _validate_setup(names, rng)
+    player_count = len(stripped_names)
     deck = build_deck()
     shuffle(deck, rng)
     players = []
     for index, name in enumerate(stripped_names):
         dealt = deck[index::player_count]
         players.append(Player(name, dealt[5:], dealt[:5], sunstones=0, halfstones=0))
+    return players
+
+
+def tournament_setup(names: Sequence[str], rng: random.Random) -> list[Player]:
+    stripped_names = _validate_setup(names, rng)
+    player_count = len(stripped_names)
+    deck = build_deck()
+    color_tiles = [tile for tile in deck if not tile.is_wind]
+    wind_tiles = [tile for tile in deck if tile.is_wind]
+    shuffle(color_tiles, rng)
+    shuffle(wind_tiles, rng)
+    players = []
+    for index, name in enumerate(stripped_names):
+        combined = color_tiles[index::player_count] + wind_tiles[index::player_count]
+        shuffle(combined, rng)
+        players.append(
+            Player(name, combined[5:], combined[:5], sunstones=0, halfstones=0)
+        )
     return players
