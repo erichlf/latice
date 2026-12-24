@@ -110,7 +110,6 @@ class MatchSeries:
             self._series_over = True
             self._winner = winner_name
             self._current_game = None
-            return None
-        self._current_game_number += 1
-        self._current_game = self._make_game()
-        return None
+        else:
+            self._current_game_number += 1
+            self._current_game = self._make_game()
