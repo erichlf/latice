@@ -5,6 +5,7 @@ from latice.board import Board
 from latice.game import Game
 from latice.player import standard_setup
 from latice.ui import app as ui_app
+from latice.ui.screens import GameFactory
 
 
 def create_game(
@@ -15,7 +16,9 @@ def create_game(
     return Game(Board(), players, first_player_index, rng)
 
 
-def main(game_factory=create_game, seed=None) -> None:
+def main(
+    game_factory: GameFactory = create_game, seed: int | None = None
+) -> None:
     ui_app.main(game_factory=game_factory, seed=seed)
 
 

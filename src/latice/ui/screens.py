@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Protocol
 
 import pygame
@@ -8,7 +8,29 @@ from latice.ui.layout import Layout, compute_layout
 from latice.ui.manager import ScreenId
 from latice.ui.theme import Theme
 
-GameFactory = Callable[[list[str], int, int | None], object]
+GameFactory = Callable[[Sequence[str], int, int | None], object]
+
+COUNT_BUTTON_WIDTH = 64
+COUNT_BUTTON_HEIGHT = 40
+COUNT_BUTTON_GAP = 8
+COUNT_BUTTON_STRIDE = COUNT_BUTTON_WIDTH + COUNT_BUTTON_GAP
+NAME_FIELD_WIDTH = 400
+NAME_FIELD_HEIGHT = 40
+NAME_FIELD_TOP = 56
+NAME_FIELD_GAP = 8
+NAME_FIELD_STRIDE = NAME_FIELD_HEIGHT + NAME_FIELD_GAP
+RADIO_WIDTH = 400
+RADIO_HEIGHT = 28
+RADIO_TOP_GAP = 16
+RADIO_GAP = 4
+RADIO_STRIDE = RADIO_HEIGHT + RADIO_GAP
+RADIO_MARKER_INSET = 4
+RADIO_MARKER_SIZE = 20
+RADIO_TEXT_OFFSET = 32
+START_BUTTON_WIDTH = 160
+START_BUTTON_HEIGHT = 44
+ERROR_HEIGHT = 24
+ERROR_GAP = 32
 
 
 class SwitchTo(Protocol):
@@ -55,18 +77,23 @@ class SetupScreen(Screen):
         super().__init__(theme, assets, switch_to)
         self.game_factory = game_factory
         self.seed = seed
+        self._layout = compute_layout((1200, 800))
         self._reset_form()
+
+    def _get_name(self, slot: int) -> str:
+        return getattr(self, f"name_{slot}")
+
+    def _set_name(self, slot: int, value: str) -> None:
+        setattr(self, f"name_{slot}", value)
 
     def _reset_form(self) -> None:
         self.player_count = 2
-        self.name_1 = "Player 1"
-        self.name_2 = "Player 2"
-        self.name_3 = "Player 3"
-        self.name_4 = "Player 4"
+        for slot in range(1, 5):
+            self._set_name(slot, f"Player {slot}")
         self.starting_player_index = 0
         self.error_message = None
         self.focused_control = "name_1"
-        self._set_rects(compute_layout((1200, 800)))
+        self._set_rects(self._layout)
 
     def _set_rects(self, layout: Layout) -> None:
         self._layout = layout
@@ -78,22 +105,38 @@ class SetupScreen(Screen):
             content.width,
             content.bottom - title.bottom - self.theme.gap,
         )
-        self._form_rect = form
         self._count_button_rects = [
-            pygame.Rect(form.left + index * 72, form.top, 64, 40)
+            pygame.Rect(
+                form.left + index * COUNT_BUTTON_STRIDE,
+                form.top,
+                COUNT_BUTTON_WIDTH,
+                COUNT_BUTTON_HEIGHT,
+            )
             for index in range(3)
         ]
-        self._count_rect = pygame.Rect(form.left, form.top, 208, 40)
+        self._count_rect = self._count_button_rects[0].union(
+            self._count_button_rects[-1]
+        )
         self._name_rects = [
-            pygame.Rect(form.left, form.top + 56 + index * 48, 400, 40)
+            pygame.Rect(
+                form.left,
+                form.top + NAME_FIELD_TOP + index * NAME_FIELD_STRIDE,
+                NAME_FIELD_WIDTH,
+                NAME_FIELD_HEIGHT,
+            )
             for index in range(self.player_count)
         ]
         if self._name_rects:
-            radio_top = self._name_rects[-1].bottom + 16
+            radio_top = self._name_rects[-1].bottom + RADIO_TOP_GAP
         else:
-            radio_top = form.top + 56 + 16
+            radio_top = form.top + NAME_FIELD_TOP + RADIO_TOP_GAP
         self._radio_rects = [
-            pygame.Rect(form.left, radio_top + index * 32, 400, 28)
+            pygame.Rect(
+                form.left,
+                radio_top + index * RADIO_STRIDE,
+                RADIO_WIDTH,
+                RADIO_HEIGHT,
+            )
             for index in range(self.player_count)
         ]
         if self._radio_rects:
@@ -101,10 +144,15 @@ class SetupScreen(Screen):
                 self._radio_rects[-1]
             )
         else:
-            self._starting_rect = pygame.Rect(form.left, radio_top, 400, 0)
-        self._start_rect = pygame.Rect(form.left, form.bottom - 44, 160, 44)
+            self._starting_rect = pygame.Rect(form.left, radio_top, RADIO_WIDTH, 0)
+        self._start_rect = pygame.Rect(
+            form.left,
+            form.bottom - START_BUTTON_HEIGHT,
+            START_BUTTON_WIDTH,
+            START_BUTTON_HEIGHT,
+        )
         self._error_rect = pygame.Rect(
-            form.left, self._start_rect.top - 32, form.width, 24
+            form.left, self._start_rect.top - ERROR_GAP, form.width, ERROR_HEIGHT
         )
 
     def _set_starting_index(self, new_index: int) -> None:
@@ -120,7 +168,7 @@ class SetupScreen(Screen):
         if new_count > old_count:
             for slot in range(old_count + 1, new_count + 1):
                 if 1 <= slot <= 4:
-                    setattr(self, f"name_{slot}", f"Player {slot}")
+                    self._set_name(slot, f"Player {slot}")
         self.player_count = new_count
         if not 0 <= self.starting_player_index < new_count:
             self.starting_player_index = 0
@@ -168,7 +216,7 @@ class SetupScreen(Screen):
             return "Player count must be 2, 3, or 4."
         stripped_names: list[str] = []
         for slot in range(1, self.player_count + 1):
-            name = getattr(self, f"name_{slot}").strip()
+            name = self._get_name(slot).strip()
             if not name:
                 return f"Player {slot} name must not be empty."
             for earlier_slot, earlier_name in enumerate(stripped_names, start=1):
@@ -189,7 +237,7 @@ class SetupScreen(Screen):
         if self.game_factory is None:
             raise RuntimeError("no game factory is configured")
         names = [
-            getattr(self, f"name_{slot}").strip()
+            self._get_name(slot).strip()
             for slot in range(1, self.player_count + 1)
         ]
         game = self.game_factory(names, self.starting_player_index, self.seed)
@@ -230,10 +278,10 @@ class SetupScreen(Screen):
             if event.key in (pygame.K_RETURN, pygame.K_SPACE):
                 self._attempt_start()
         elif self.focused_control.startswith("name_"):
-            slot = self.focused_control
+            slot = int(self.focused_control.removeprefix("name_"))
             if event.key in (pygame.K_LEFT, pygame.K_RIGHT):
                 controls = self._focus_controls()
-                index = controls.index(slot)
+                index = controls.index(self.focused_control)
                 if event.key == pygame.K_LEFT:
                     index = max(0, index - 1)
                 else:
@@ -242,12 +290,12 @@ class SetupScreen(Screen):
             elif event.key == pygame.K_RETURN:
                 self._advance_focus()
             elif event.key == pygame.K_BACKSPACE:
-                setattr(self, slot, getattr(self, slot)[:-1])
+                self._set_name(slot, self._get_name(slot)[:-1])
                 self.error_message = None
             else:
                 char = self._typed_char(event)
                 if char is not None:
-                    setattr(self, slot, getattr(self, slot) + char)
+                    self._set_name(slot, self._get_name(slot) + char)
                     self.error_message = None
 
     def _handle_click(self, pos: tuple[int, int]) -> None:
@@ -307,7 +355,7 @@ class SetupScreen(Screen):
 
         for index, rect in enumerate(self._name_rects):
             slot = index + 1
-            name = getattr(self, f"name_{slot}")
+            name = self._get_name(slot)
             pygame.draw.rect(surface, text_color, rect, width=2)
             self._blit_text(surface, font, name, text_color, rect)
             if self.focused_control == f"name_{slot}":
@@ -315,10 +363,13 @@ class SetupScreen(Screen):
 
         for index, rect in enumerate(self._radio_rects):
             slot = index + 1
-            name = getattr(self, f"name_{slot}").strip() or f"Player {slot}"
+            name = self._get_name(slot).strip() or f"Player {slot}"
             selected = index == self.starting_player_index
-            marker = (
-                pygame.Rect(rect.x + 4, rect.y + 4, 20, 20)
+            marker = pygame.Rect(
+                rect.x + RADIO_MARKER_INSET,
+                rect.y + RADIO_MARKER_INSET,
+                RADIO_MARKER_SIZE,
+                RADIO_MARKER_SIZE,
             )
             pygame.draw.rect(
                 surface,
@@ -331,7 +382,12 @@ class SetupScreen(Screen):
                 font,
                 name,
                 accent if selected else text_color,
-                pygame.Rect(rect.x + 32, rect.y, rect.width - 32, rect.height),
+                pygame.Rect(
+                    rect.x + RADIO_TEXT_OFFSET,
+                    rect.y,
+                    rect.width - RADIO_TEXT_OFFSET,
+                    rect.height,
+                ),
             )
         if self.focused_control == "starting":
             pygame.draw.rect(surface, accent, self._starting_rect, width=2)

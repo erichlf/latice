@@ -21,6 +21,18 @@ def dummy_driver(monkeypatch):
     pygame.quit()
 
 
+def keydown(key, mod=0):
+    return pygame.event.Event(pygame.KEYDOWN, {"key": key, "mod": mod})
+
+
+def start_setup_events():
+    return [
+        keydown(pygame.K_TAB, pygame.KMOD_SHIFT),
+        keydown(pygame.K_TAB, pygame.KMOD_SHIFT),
+        keydown(pygame.K_RETURN),
+    ]
+
+
 def test_layout_at_1200_by_800():
     layout = compute_layout((1200, 800))
 
@@ -337,17 +349,8 @@ def test_app_run_returns_when_quit_is_posted():
 
 def test_app_step_cycles_screens_on_return_events():
     app = App(game_factory=lambda _names, _index, _seed: object())
-    shift_tab = pygame.event.Event(
-        pygame.KEYDOWN, {"key": pygame.K_TAB, "mod": pygame.KMOD_SHIFT}
-    )
 
-    assert app.step(
-        events=[
-            shift_tab,
-            shift_tab,
-            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
-        ]
-    )
+    assert app.step(events=start_setup_events())
     assert app.manager.current_screen_id is ScreenId.GAME
     assert app.step(events=[pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN)])
     assert app.manager.current_screen_id is ScreenId.RESULT
@@ -359,16 +362,8 @@ def test_app_step_posts_events_to_current_screen():
     app = App(game_factory=lambda _names, _index, _seed: object())
     pygame.event.clear()
     app.step(events=[])
-    shift_tab = pygame.event.Event(
-        pygame.KEYDOWN, {"key": pygame.K_TAB, "mod": pygame.KMOD_SHIFT}
-    )
-    pygame.event.post(shift_tab)
-    pygame.event.post(
-        pygame.event.Event(
-            pygame.KEYDOWN, {"key": pygame.K_TAB, "mod": pygame.KMOD_SHIFT}
-        )
-    )
-    pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN))
+    for event in start_setup_events():
+        pygame.event.post(event)
 
     assert app.step() is True
 
@@ -396,15 +391,7 @@ def test_app_step_two_returns_end_on_result_and_draw_and_update_result(monkeypat
     monkeypatch.setattr(Screen, "update", update)
 
     app = App(game_factory=lambda _names, _index, _seed: object())
-    shift_tab = pygame.event.Event(
-        pygame.KEYDOWN, {"key": pygame.K_TAB, "mod": pygame.KMOD_SHIFT}
-    )
-    events = [
-        shift_tab,
-        shift_tab,
-        pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
-        pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
-    ]
+    events = [*start_setup_events(), keydown(pygame.K_RETURN)]
 
     assert app.step(dt=0.25, events=events) is True
 
@@ -516,6 +503,10 @@ def click(screen, pos, button=1):
     )
 
 
+def click_center(screen, rect, button=1):
+    click(screen, rect.center, button=button)
+
+
 def draw_screen(screen, size=(1200, 800)):
     pygame.font.init()
     layout = compute_layout(size)
@@ -559,6 +550,19 @@ def test_setup_entry_defaults_and_reset_on_enter():
     assert screen.focused_control == "name_1"
 
 
+def test_setup_enter_preserves_last_drawn_rects():
+    screen, _ = make_setup_screen()
+    draw_screen(screen, (800, 600))
+    start_rect = screen._start_rect.copy()
+    radio_rects = [rect.copy() for rect in screen._radio_rects]
+
+    screen.enter()
+
+    assert start_rect == pygame.Rect(24, 532, 160, 44)
+    assert screen._start_rect == start_rect
+    assert screen._radio_rects == radio_rects
+
+
 def test_game_screen_stores_payload_and_defaults_to_none():
     screen = GameScreen(Theme(), object(), lambda _id: None)
 
@@ -575,15 +579,15 @@ def test_game_screen_stores_payload_and_defaults_to_none():
 def test_setup_count_buttons_click_sets_count_and_focuses_group():
     screen, _ = make_setup_screen()
 
-    click(screen, (200, 124))
+    click_center(screen, screen._count_button_rects[2])
     assert screen.player_count == 4
     assert screen.focused_control == "count"
 
-    click(screen, (128, 124))
+    click_center(screen, screen._count_button_rects[1])
     assert screen.player_count == 3
     assert screen.focused_control == "count"
 
-    click(screen, (56, 124))
+    click_center(screen, screen._count_button_rects[0])
     assert screen.player_count == 2
     assert screen.focused_control == "count"
 
@@ -619,35 +623,35 @@ def test_setup_count_group_keys_change_count_and_numbers_type_in_name_field():
 
 def test_setup_count_changes_reset_new_slots_and_invalid_starting_index():
     screen, _ = make_setup_screen()
-    click(screen, (200, 124))
+    click_center(screen, screen._count_button_rects[2])
     screen.name_3 = "Cara"
     screen.name_4 = "Dana"
 
-    click(screen, (56, 124))
+    click_center(screen, screen._count_button_rects[0])
     assert screen.name_3 == "Cara"
-    click(screen, (128, 124))
+    click_center(screen, screen._count_button_rects[1])
     assert screen.name_3 == "Player 3"
     assert screen.name_4 == "Dana"
-    click(screen, (200, 124))
+    click_center(screen, screen._count_button_rects[2])
     assert screen.name_4 == "Player 4"
 
     screen.starting_player_index = 2
-    click(screen, (128, 124))
+    click_center(screen, screen._count_button_rects[1])
     assert screen.starting_player_index == 2
-    click(screen, (56, 124))
+    click_center(screen, screen._count_button_rects[0])
     assert screen.starting_player_index == 0
 
     screen.starting_player_index = 1
-    click(screen, (128, 124))
+    click_center(screen, screen._count_button_rects[1])
     assert screen.starting_player_index == 1
-    click(screen, (56, 124))
+    click_center(screen, screen._count_button_rects[0])
     assert screen.starting_player_index == 1
 
 
 def test_setup_name_field_click_focus_typing_space_backspace_and_long_text():
     screen, _ = make_setup_screen()
 
-    click(screen, (224, 228))
+    click_center(screen, screen._name_rects[1])
     assert screen.focused_control == "name_2"
 
     press(screen, pygame.K_BACKSPACE)
@@ -671,7 +675,7 @@ def test_setup_name_field_click_focus_typing_space_backspace_and_long_text():
 def test_setup_starting_control_click_and_arrow_keys_wrap():
     screen, _ = make_setup_screen()
 
-    click(screen, (224, 310))
+    click_center(screen, screen._radio_rects[1])
     assert screen.starting_player_index == 1
     assert screen.focused_control == "starting"
 
@@ -687,17 +691,81 @@ def test_setup_starting_control_click_and_arrow_keys_wrap():
     assert screen.starting_player_index == 0
 
     screen.focused_control = "name_1"
-    click(screen, (224, 342))
+    click(screen, (screen._radio_rects[-1].centerx, screen._radio_rects[-1].bottom + 18))
     assert screen.starting_player_index == 0
     assert screen.focused_control == "name_1"
 
-    click(screen, (200, 124))
-    click(screen, (224, 470))
+    click_center(screen, screen._count_button_rects[2])
+    click_center(screen, screen._radio_rects[3])
     assert screen.starting_player_index == 3
     assert screen.focused_control == "starting"
 
-    click(screen, (128, 124))
+    click_center(screen, screen._count_button_rects[1])
     assert screen.starting_player_index == 0
+
+
+def test_setup_radio_labels_strip_names_and_fallback_to_player_slot():
+    screen, _ = make_setup_screen()
+    screen.player_count = 4
+    screen.name_1 = " Alice "
+    screen.name_2 = "   "
+    screen.name_3 = " Bob "
+    screen.name_4 = ""
+
+    expected, _ = make_setup_screen()
+    expected.player_count = 4
+    expected.name_1 = "Alice"
+    expected.name_2 = "Player 2"
+    expected.name_3 = "Bob"
+    expected.name_4 = "Player 4"
+
+    actual_surface, _ = draw_screen(screen)
+    expected_surface, _ = draw_screen(expected)
+
+    for actual_rect, expected_rect in zip(
+        screen._radio_rects, expected._radio_rects
+    ):
+        actual_row = pygame.image.tobytes(
+            actual_surface.subsurface(actual_rect), "RGB"
+        )
+        expected_row = pygame.image.tobytes(
+            expected_surface.subsurface(expected_rect), "RGB"
+        )
+        assert actual_row == expected_row
+
+
+def test_setup_mouse_hit_testing_follows_last_drawn_layout():
+    game = object()
+    calls = []
+
+    def factory(names, first_player_index, seed):
+        calls.append((names, first_player_index, seed))
+        return game
+
+    screen, switches = make_setup_screen(game_factory=factory)
+    draw_screen(screen, (800, 600))
+
+    assert screen._start_rect == pygame.Rect(24, 532, 160, 44)
+    click_center(screen, screen._start_rect)
+
+    assert calls == [(["Player 1", "Player 2"], 0, None)]
+    assert switches == [(ScreenId.GAME, game)]
+
+
+def test_setup_draws_four_players_at_800_by_600():
+    screen, _ = make_setup_screen()
+    screen.player_count = 4
+
+    surface, layout = draw_screen(screen, (800, 600))
+
+    assert surface.get_size() == (800, 600)
+    assert len(screen._name_rects) == 4
+    assert screen._name_rects[-1].bottom == 344
+    assert screen._radio_rects[-1].bottom == 484
+    assert screen._error_rect.top == 500
+    assert screen._error_rect.bottom == 524
+    assert screen._start_rect == pygame.Rect(24, 532, 160, 44)
+    assert screen._start_rect.bottom <= layout.content_rect.bottom
 
 
 def test_setup_focus_navigation_and_advancement():
@@ -847,9 +915,9 @@ def test_setup_validation_runs_only_on_start_and_edits_clear_error():
     press(screen, pygame.K_RETURN)
     assert screen.error_message == "Player 2 name must not be empty."
 
-    click(screen, (56, 124))
+    click_center(screen, screen._count_button_rects[0])
     assert screen.error_message == "Player 2 name must not be empty."
-    click(screen, (128, 124))
+    click_center(screen, screen._count_button_rects[1])
     assert screen.error_message is None
 
     screen.name_2 = "B"
@@ -858,7 +926,7 @@ def test_setup_validation_runs_only_on_start_and_edits_clear_error():
     press(screen, pygame.K_RETURN)
     assert screen.error_message == "Select a starting player."
 
-    click(screen, (224, 326))
+    click_center(screen, screen._radio_rects[0])
     assert screen.starting_player_index == 0
     assert screen.error_message is None
 
@@ -916,8 +984,7 @@ def test_setup_start_button_click_and_space_attempt_to_start():
     screen.enter()
     calls.clear()
     switches.clear()
-    layout = compute_layout((1200, 800))
-    click(screen, (layout.content_rect.left + 80, layout.content_rect.bottom - 22))
+    click_center(screen, screen._start_rect)
     assert len(calls) == 1
     assert switches[0][0] is ScreenId.GAME
 
@@ -931,16 +998,8 @@ def test_app_start_flow_passes_factory_seed_and_sets_game_screen():
         return game
 
     app = App(game_factory=factory, seed=42)
-    shift_tab = pygame.event.Event(
-        pygame.KEYDOWN, {"key": pygame.K_TAB, "mod": pygame.KMOD_SHIFT}
-    )
-    events = [
-        shift_tab,
-        shift_tab,
-        pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
-    ]
 
-    assert app.step(events=events) is True
+    assert app.step(events=start_setup_events()) is True
 
     assert calls == [(["Player 1", "Player 2"], 0, 42)]
     assert app.manager.current_screen_id is ScreenId.GAME
