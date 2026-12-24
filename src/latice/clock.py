@@ -1,4 +1,7 @@
+from collections.abc import Callable
 from enum import Enum
+
+from latice.player import Player
 
 
 class ChessPreset(Enum):
@@ -19,16 +22,16 @@ class TurnTimer:
         self._active_player = None
         self._active_player_index = None
         self._running = False
-        self._source = None
+        self._source: Callable[[], float] | None = None
         self._anchor = 0.0
-        self._frozen = 60.0
+        self._frozen = float(self.duration_seconds)
 
     @property
-    def active_player(self):
+    def active_player(self) -> Player | None:
         return self._active_player
 
     @property
-    def active_player_index(self):
+    def active_player_index(self) -> int | None:
         return self._active_player_index
 
     @property
@@ -36,7 +39,7 @@ class TurnTimer:
         return self._running
 
     @property
-    def expired_player(self):
+    def expired_player(self) -> Player | None:
         return None
 
     @property
@@ -46,28 +49,35 @@ class TurnTimer:
         now = self._source()
         return max(0.0, self.duration_seconds - self._elapsed(now))
 
-    def _start(self, source, player, index, now) -> None:
+    def _start(
+        self,
+        source: Callable[[], float],
+        player: Player,
+        index: int,
+        now: float,
+    ) -> None:
+        self._frozen = float(self.duration_seconds)
         self._source = source
         self._active_player = player
         self._active_player_index = index
         self._anchor = now
         self._running = True
 
-    def _elapsed(self, now) -> float:
+    def _elapsed(self, now: float) -> float:
         return max(0.0, float(now - self._anchor))
 
-    def _is_expired(self, now) -> bool:
+    def _is_expired(self, now: float) -> bool:
         return self._running and self._elapsed(now) >= self.duration_seconds
 
-    def _settle_turn(self, now, player, index) -> None:
+    def _settle_turn(self, now: float, player: Player, index: int) -> None:
         self._anchor = now
         self._active_player = player
         self._active_player_index = index
 
-    def _stop_settled(self, now) -> None:
+    def _stop_settled(self, now: float) -> None:
         self._stop_at_win(now)
 
-    def _stop_at_win(self, now) -> None:
+    def _stop_at_win(self, now: float) -> None:
         self._frozen = max(0.0, self.duration_seconds - self._elapsed(now))
         self._running = False
 
@@ -81,20 +91,20 @@ class ChessClock:
         self._active_player = None
         self._active_player_index = None
         self._running = False
-        self._source = None
+        self._source: Callable[[], float] | None = None
         self._anchor = 0.0
-        self._expired_player = None
+        self._expired_player: Player | None = None
 
     @property
     def preset(self) -> ChessPreset:
         return self._preset
 
     @property
-    def active_player(self):
+    def active_player(self) -> Player | None:
         return self._active_player
 
     @property
-    def active_player_index(self):
+    def active_player_index(self) -> int | None:
         return self._active_player_index
 
     @property
@@ -102,7 +112,7 @@ class ChessClock:
         return self._running
 
     @property
-    def expired_player(self):
+    def expired_player(self) -> Player | None:
         return self._expired_player
 
     @property
@@ -120,7 +130,13 @@ class ChessClock:
         banks[index] = max(0.0, banks[index] - elapsed)
         return (banks[0], banks[1])
 
-    def _start(self, source, player, index, now) -> None:
+    def _start(
+        self,
+        source: Callable[[], float],
+        player: Player,
+        index: int,
+        now: float,
+    ) -> None:
         initial = float(self._preset.initial_seconds)
         self._banks = [initial, initial]
         self._expired_player = None
@@ -130,26 +146,26 @@ class ChessClock:
         self._anchor = now
         self._running = True
 
-    def _elapsed(self, now) -> float:
+    def _elapsed(self, now: float) -> float:
         return max(0.0, float(now - self._anchor))
 
-    def _is_expired(self, now) -> bool:
+    def _is_expired(self, now: float) -> bool:
         return self._running and self._elapsed(now) >= self._banks[
             self._active_player_index
         ]
 
-    def _settle_turn(self, now, player, index) -> None:
+    def _settle_turn(self, now: float, player: Player, index: int) -> None:
         self._apply_increment(now)
         self._anchor = now
         self._active_player = player
         self._active_player_index = index
 
-    def _stop_settled(self, now) -> None:
+    def _stop_settled(self, now: float) -> None:
         self._apply_increment(now)
         self._running = False
 
-    def _stop_at_win(self, now) -> None:
-        self._buck_elapsed(now)
+    def _stop_at_win(self, now: float) -> None:
+        self._deduct_elapsed(now)
         self._running = False
 
     def _expire(self) -> None:
@@ -158,11 +174,11 @@ class ChessClock:
         self._expired_player = self._active_player
         self._running = False
 
-    def _apply_increment(self, now) -> None:
-        self._buck_elapsed(now)
+    def _apply_increment(self, now: float) -> None:
+        self._deduct_elapsed(now)
         index = self._active_player_index
         self._banks[index] += self.increment_seconds
 
-    def _buck_elapsed(self, now) -> None:
+    def _deduct_elapsed(self, now: float) -> None:
         index = self._active_player_index
         self._banks[index] = max(0.0, self._banks[index] - self._elapsed(now))

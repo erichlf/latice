@@ -612,6 +612,37 @@ def test_clock_reused_in_second_sequential_game_starts_fresh():
     assert clock.remaining_seconds == (300.0, 280.0)
 
 
+def test_turn_timer_reused_in_second_sequential_game_starts_fresh():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", rack=[NAVY_TURTLE])
+    bob = Player("Bob", rack=[NAVY_TURTLE, NAVY_TURTLE])
+    source = FakeTimeSource()
+    clock = TurnTimer()
+    first = Game(board, [alice, bob], 0, clock=clock, time_source=source)
+    source.advance(15)
+    first.end_turn()
+    assert first.outcome == Outcome(alice, EndReason.FORCED_PASS)
+    assert clock.is_running is False
+    assert clock.remaining_seconds == 45.0
+    assert clock.active_player is alice
+    second = Game(
+        Board(),
+        make_players("Carol", "Dave"),
+        1,
+        clock=clock,
+        time_source=source,
+    )
+    assert second.clock is clock
+    assert clock.is_running is True
+    assert clock.expired_player is None
+    assert clock.active_player is second.players[1]
+    assert clock.active_player_index == 1
+    assert clock.remaining_seconds == 60.0
+    source.advance(20)
+    assert clock.remaining_seconds == 40.0
+
+
 def test_failed_construction_leaves_used_clock_untouched_and_reads_no_time():
     board = Board()
     board.seed((4, 4), RED_BIRD)

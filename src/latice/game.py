@@ -423,7 +423,8 @@ class Game:
             now = self._time_source()
         self._finish_turn(now)
 
-    def _finish_turn(self, now) -> None:
+    def _finish_turn(self, now: float | None) -> None:
+        # now is None when no running clock needs settlement.
         for member in self._players:
             member.sunstones = min(member.sunstones, 3)
         self._turn_placements = 0
@@ -465,7 +466,7 @@ class Game:
             return False
         if isinstance(clock, TurnTimer):
             self._finish_turn(now)
-        else:
+        elif isinstance(clock, ChessClock):
             other = self._players[1 - clock.active_player_index]
             clock._expire()
             self._outcome = Outcome(other, EndReason.TIMEOUT)
