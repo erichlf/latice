@@ -69,6 +69,10 @@ class SwitchTo(Protocol):
     ) -> None: ...
 
 
+class TileProtocol(Protocol):
+    is_wind: bool
+
+
 class BoardProtocol(Protocol):
     def tile_at(self, pos: tuple[int, int]) -> object | None: ...
 
@@ -76,11 +80,13 @@ class BoardProtocol(Protocol):
 
     def is_moon_square(self, pos: tuple[int, int]) -> bool: ...
 
+    def can_place(self, tile: TileProtocol, pos: tuple[int, int]) -> bool: ...
+
 
 class PlayerProtocol(Protocol):
     name: str
     pool: Sequence[object]
-    rack: Sequence[object]
+    rack: Sequence[TileProtocol]
     sunstones: int
     halfstones: int
 
@@ -95,6 +101,14 @@ class GameProtocol(Protocol):
     current_player: PlayerProtocol
     game_over: bool
     outcome: OutcomeProtocol | None
+    is_next_move_free: bool
+
+    def place_tile(
+        self,
+        index: int,
+        pos: tuple[int, int],
+        payment: object | None = None,
+    ) -> object: ...
 
 
 class Screen:
@@ -475,9 +489,22 @@ class GameScreen(Screen):
     ) -> None:
         super().__init__(theme, assets, switch_to)
         self.game: GameProtocol | None = None
+        self._layout = compute_layout((1200, 800))
+        self.selected_index: int | None = None
+        self.dragging = False
+        self._pressed_was_selected = False
+        self._hover_pos: tuple[int, int] | None = None
+        self._feedback_text = ""
+        self._feedback_time = 0.0
 
     def enter(self, payload: object | None = None) -> None:
         self.game = payload  # type: ignore[assignment]
+        self.selected_index = None
+        self.dragging = False
+        self._pressed_was_selected = False
+        self._hover_pos = None
+        self._feedback_text = ""
+        self._feedback_time = 0.0
 
     def _winner(self) -> PlayerProtocol | None:
         game = self.game
@@ -486,7 +513,23 @@ class GameScreen(Screen):
         outcome = game.outcome
         return None if outcome is None else outcome.winner
 
+    def update(self, dt: float) -> None:
+        if self._feedback_time > 0:
+            self._feedback_time -= dt
+            if self._feedback_time <= 0:
+                self._clear_feedback()
+
+    def _set_feedback(self, text: str) -> None:
+        self._feedback_text = text
+        self._feedback_time = 2.0
+
+    def _clear_feedback(self) -> None:
+        self._feedback_text = ""
+        self._feedback_time = 0.0
+
     def _status_text(self) -> str:
+        if self._feedback_text:
+            return self._feedback_text
         game = self.game
         if game is None:
             return ""
@@ -497,18 +540,164 @@ class GameScreen(Screen):
             return "Game over"
         return f"{game.current_player.name}'s turn"
 
-    def _draw_board(self, surface: pygame.Surface, layout: Layout) -> None:
-        board_rect = layout.board_rect
-        board_side = board_rect.width
+    @staticmethod
+    def _board_edges(board_rect: pygame.Rect) -> tuple[list[int], list[int]]:
+        side = board_rect.width
         col_edges = [
-            board_rect.x + (col * board_side) // BOARD_DIMENSION
+            board_rect.x + (col * side) // BOARD_DIMENSION
             for col in range(BOARD_DIMENSION + 1)
         ]
         row_edges = [
-            board_rect.y + (row * board_side) // BOARD_DIMENSION
+            board_rect.y + (row * side) // BOARD_DIMENSION
             for row in range(BOARD_DIMENSION + 1)
         ]
+        return col_edges, row_edges
+
+    def _board_cell_at(self, pos: tuple[int, int]) -> tuple[int, int] | None:
+        board_rect = self._layout.board_rect
+        if not board_rect.collidepoint(pos):
+            return None
+        col_edges, row_edges = self._board_edges(board_rect)
+        x, y = pos
+        col = next(
+            index
+            for index in range(BOARD_DIMENSION)
+            if col_edges[index] <= x < col_edges[index + 1]
+        )
+        row = next(
+            index
+            for index in range(BOARD_DIMENSION)
+            if row_edges[index] <= y < row_edges[index + 1]
+        )
+        return row, col
+
+    def _slot_rects(self, layout: Layout) -> list[pygame.Rect]:
+        rack_rect = layout.rack_rect
+        side = rack_rect.height
+        gap = self.theme.gap
+        total = RACK_SLOT_COUNT * side + (RACK_SLOT_COUNT - 1) * gap
+        start_x = rack_rect.x + (rack_rect.width - total) // 2
+        return [
+            pygame.Rect(
+                start_x + index * (side + gap),
+                rack_rect.y,
+                side,
+                side,
+            )
+            for index in range(RACK_SLOT_COUNT)
+        ]
+
+    def _slot_at(self, pos: tuple[int, int]) -> int | None:
         game = self.game
+        if game is None:
+            return None
+        rack = game.current_player.rack
+        for index, rect in enumerate(self._slot_rects(self._layout)):
+            if index < len(rack) and rect.collidepoint(pos):
+                return index
+        return None
+
+    def handle_event(self, event: pygame.event.Event) -> None:
+        game = self.game
+        if game is None or game.game_over:
+            return
+        if event.type in (
+            pygame.MOUSEMOTION,
+            pygame.MOUSEBUTTONDOWN,
+            pygame.MOUSEBUTTONUP,
+        ):
+            self._hover_pos = event.pos
+        if event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_ESCAPE:
+                self._cancel()
+            return
+        if event.type == pygame.MOUSEBUTTONDOWN:
+            if event.button == 3:
+                self._cancel()
+                return
+            if event.button != 1 or self.dragging:
+                return
+            slot = self._slot_at(event.pos)
+            if slot is not None:
+                if game.current_player.rack[slot].is_wind:
+                    self._set_feedback("Wind tiles cannot be placed.")
+                    return
+                self._clear_feedback()
+                self._pressed_was_selected = self.selected_index == slot
+                self.selected_index = slot
+                self.dragging = True
+                return
+            cell = self._board_cell_at(event.pos)
+            if cell is not None and self.selected_index is not None:
+                self._attempt_placement(cell)
+        elif event.type == pygame.MOUSEBUTTONUP:
+            if event.button != 1 or not self.dragging:
+                return
+            self.dragging = False
+            cell = self._board_cell_at(event.pos)
+            if cell is not None:
+                if self.selected_index is not None:
+                    self._attempt_placement(cell)
+                self._pressed_was_selected = False
+                return
+            slot = self._slot_at(event.pos)
+            if slot is not None and slot == self.selected_index:
+                if self._pressed_was_selected:
+                    self.selected_index = None
+                    self._clear_feedback()
+            self._pressed_was_selected = False
+
+    def _cancel(self) -> None:
+        self.selected_index = None
+        self.dragging = False
+        self._pressed_was_selected = False
+        self._clear_feedback()
+
+    def _attempt_placement(self, pos: tuple[int, int]) -> None:
+        game = self.game
+        if game is None or self.selected_index is None:
+            return
+        index = self.selected_index
+        tile = game.current_player.rack[index]
+        if not game.board.can_place(tile, pos):
+            self._set_feedback("Illegal placement.")
+            return
+        if not game.is_next_move_free:
+            self._set_feedback("Extra move requires payment.")
+            return
+        try:
+            game.place_tile(index, pos)
+        except ValueError as error:
+            self._set_feedback(str(error) or "Illegal placement.")
+            return
+        self.selected_index = None
+        self.dragging = False
+        self._pressed_was_selected = False
+        self._clear_feedback()
+
+    def _draw_board(self, surface: pygame.Surface, layout: Layout) -> None:
+        board_rect = layout.board_rect
+        col_edges, row_edges = self._board_edges(board_rect)
+        game = self.game
+        selected_tile = None
+        if game is not None and self.selected_index is not None:
+            rack = game.current_player.rack
+            if 0 <= self.selected_index < len(rack):
+                selected_tile = rack[self.selected_index]
+        legal_cells: set[tuple[int, int]] = set()
+        if game is not None and selected_tile is not None:
+            for row in range(BOARD_DIMENSION):
+                for col in range(BOARD_DIMENSION):
+                    pos = (row, col)
+                    if game.board.tile_at(pos) is None and game.board.can_place(
+                        selected_tile, pos
+                    ):
+                        legal_cells.add(pos)
+        hover_cell = (
+            self._board_cell_at(self._hover_pos)
+            if self._hover_pos is not None
+            else None
+        )
         for row in range(BOARD_DIMENSION):
             for col in range(BOARD_DIMENSION):
                 pos = (row, col)
@@ -537,7 +726,20 @@ class GameScreen(Screen):
                 if image is not None:
                     scaled = pygame.transform.smoothscale(image, cell.size)
                     surface.blit(scaled, cell.topleft)
+                if (
+                    selected_tile is not None
+                    and hover_cell == pos
+                    and pos in legal_cells
+                ):
+                    preview = pygame.transform.smoothscale(
+                        self.assets.tile(selected_tile), cell.size
+                    )
+                    surface.blit(preview, cell.topleft)
                 pygame.draw.rect(surface, self.theme.text, cell, width=1)
+                if pos in legal_cells:
+                    pygame.draw.rect(
+                        surface, self.theme.accent, cell, width=3
+                    )
 
     def _draw_rack(self, surface: pygame.Surface, layout: Layout) -> None:
         rack = (
@@ -547,16 +749,7 @@ class GameScreen(Screen):
         )
         rack_rect = layout.rack_rect
         side = rack_rect.height
-        gap = self.theme.gap
-        total = RACK_SLOT_COUNT * side + (RACK_SLOT_COUNT - 1) * gap
-        start_x = rack_rect.x + (rack_rect.width - total) // 2
-        for index in range(RACK_SLOT_COUNT):
-            slot = pygame.Rect(
-                start_x + index * (side + gap),
-                rack_rect.y,
-                side,
-                side,
-            )
+        for index, slot in enumerate(self._slot_rects(layout)):
             if index < len(rack):
                 scaled = pygame.transform.smoothscale(
                     self.assets.tile(rack[index]), (side, side)
@@ -565,6 +758,10 @@ class GameScreen(Screen):
             else:
                 pygame.draw.rect(
                     surface, self.theme.text, slot, width=2
+                )
+            if index == self.selected_index:
+                pygame.draw.rect(
+                    surface, self.theme.accent, slot, width=4
                 )
 
     def _select_panel_font_size(
@@ -718,6 +915,7 @@ class GameScreen(Screen):
         self._draw_buttons(surface, layout, inner_x, inner_width)
 
     def draw(self, surface: pygame.Surface, layout: Layout) -> None:
+        self._layout = layout
         surface.fill(self.theme.background)
         title = self.theme.get_font(48).render(
             self._title, True, self.theme.text
