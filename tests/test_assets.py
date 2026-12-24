@@ -53,7 +53,7 @@ ALL_FILES = [
 
 @pytest.fixture(scope="module", autouse=True)
 def display():
-    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    os.environ["SDL_VIDEODRIVER"] = "dummy"
     pygame.init()
     pygame.display.set_mode((1, 1))
     yield
