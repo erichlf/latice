@@ -37,6 +37,15 @@ def start_setup_events():
     ]
 
 
+class GameStub:
+    def __init__(self):
+        self.board = Board()
+        self.players = []
+        self.current_player = Player("Player 1")
+        self.game_over = False
+        self.outcome = None
+
+
 @pytest.mark.parametrize(
     ("size", "board_rect", "rack_rect"),
     [
@@ -359,7 +368,7 @@ def test_app_run_returns_when_quit_is_posted():
 
 
 def test_app_step_game_screen_stays_and_result_returns_to_setup():
-    app = App(game_factory=lambda _names, _index, _seed: object())
+    app = App(game_factory=lambda _names, _index, _seed: GameStub())
 
     assert app.step(events=start_setup_events())
     assert app.manager.current_screen_id is ScreenId.GAME
@@ -371,7 +380,7 @@ def test_app_step_game_screen_stays_and_result_returns_to_setup():
 
 
 def test_app_step_posts_events_to_current_screen():
-    app = App(game_factory=lambda _names, _index, _seed: object())
+    app = App(game_factory=lambda _names, _index, _seed: GameStub())
     pygame.event.clear()
     app.step(events=[])
     for event in start_setup_events():
@@ -1002,7 +1011,7 @@ def test_setup_start_button_click_and_space_attempt_to_start():
 
 
 def test_app_start_flow_passes_factory_seed_and_sets_game_screen():
-    game = object()
+    game = GameStub()
     calls = []
 
     def factory(names, first_player_index, seed):
