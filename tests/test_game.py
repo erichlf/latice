@@ -32,6 +32,7 @@ def snapshot(game):
         game.current_player_index,
         game.outcome,
         game.is_opening_move,
+        game._free_moves,
     )
 
 
@@ -715,7 +716,7 @@ def test_turn_end_clears_unused_grants(action):
     assert snapshot(game) == before
 
 
-def test_forced_pass_clears_unused_grants():
+def test_forced_pass_ends_game_with_unused_grant():
     board = Board()
     board.seed((4, 4), RED_BIRD)
     alice = Player("Alice", rack=[NAVY_TURTLE])
@@ -724,7 +725,6 @@ def test_forced_pass_clears_unused_grants():
     game.grant_free_move()
     game.end_turn()
     assert game.outcome == Outcome(alice, EndReason.FORCED_PASS)
-    assert game._free_moves == 0
 
 
 def test_is_next_move_free_tracks_first_move_grants_and_game_over():

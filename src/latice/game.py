@@ -116,23 +116,30 @@ class Game:
             self._outcome = Outcome(player, EndReason.IMMEDIATE_WIN)
         return award
 
+    def _payment_cost(self, payment: Payment) -> tuple[str, int]:
+        if payment is Payment.SUNSTONE:
+            return "sunstones", 1
+        if payment is Payment.HALFSTONES:
+            return "halfstones", 2
+        raise TypeError("payment must be a Payment")
+
+    def _can_afford(self, payment: Payment) -> bool:
+        stone, cost = self._payment_cost(payment)
+        return getattr(self.current_player, stone) >= cost
+
     def _charge_move(self, payment: Payment | None) -> None:
         if self._turn_placements == 0:
             return
         if self._free_moves > 0:
             self._free_moves -= 1
             return
-        player = self.current_player
         if payment is None:
-            raise ValueError("extra placement requires payment")
-        if payment is Payment.SUNSTONE:
-            if player.sunstones < 1:
-                raise ValueError("insufficient sunstones")
-            player.sunstones -= 1
-        else:
-            if player.halfstones < 2:
-                raise ValueError("insufficient halfstones")
-            player.halfstones -= 2
+            raise ValueError("extra move requires payment")
+        stone, cost = self._payment_cost(payment)
+        if not self._can_afford(payment):
+            raise ValueError(f"insufficient {stone}")
+        player = self.current_player
+        setattr(player, stone, getattr(player, stone) - cost)
 
     def grant_free_move(self) -> None:
         if self._outcome is not None:
@@ -142,13 +149,7 @@ class Game:
     def available_payments(self) -> tuple[Payment, ...]:
         if self._outcome is not None or self.is_next_move_free:
             return ()
-        player = self.current_player
-        payments = []
-        if player.sunstones >= 1:
-            payments.append(Payment.SUNSTONE)
-        if player.halfstones >= 2:
-            payments.append(Payment.HALFSTONES)
-        return tuple(payments)
+        return tuple(payment for payment in Payment if self._can_afford(payment))
 
     def can_pay(self, payment: Payment) -> bool:
         if not isinstance(payment, Payment):
