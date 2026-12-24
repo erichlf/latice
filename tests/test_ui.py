@@ -1914,8 +1914,10 @@ def _expected_title_screen(theme, layout, title_text, status_text):
     return expected
 
 
-def assert_status_text(surface, theme, layout, status_text):
+def assert_status_text(surface, theme, layout, status_text, *, dimmed=False):
     expected = _expected_title_screen(theme, layout, "Game", status_text)
+    if dimmed:
+        apply_scrim(expected)
     title = layout.title_rect
     right = pygame.Rect(title.right - 300, title.y, 300, title.height)
     assert (
@@ -2244,63 +2246,38 @@ def expected_button_surface(label_text, theme, size, enabled=True):
     return surface
 
 
-def assert_panel_buttons_drawn(surface, theme, layout, controls):
+def assert_panel_buttons_drawn(
+    surface, theme, layout, controls, *, dimmed=False
+):
     for (label_text, enabled), button in zip(
         controls, panel_button_rects(layout, theme)
     ):
         expected = expected_button_surface(
             label_text, theme, button.size, enabled=enabled
         )
+        if dimmed:
+            apply_scrim(expected)
         assert pygame.image.tobytes(
             surface.subsurface(button), "RGB"
         ) == pygame.image.tobytes(expected, "RGB")
+
+
+SCRIM_RGBA = (0, 0, 0, 128)
 
 
 def apply_scrim(surface):
     scrim = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
-    scrim.fill((0, 0, 0, 128))
+    scrim.fill(SCRIM_RGBA)
     surface.blit(scrim, (0, 0))
 
 
-def assert_status_text_dimmed(surface, theme, layout, status_text):
-    expected = _expected_title_screen(theme, layout, "Game", status_text)
-    apply_scrim(expected)
-    title = layout.title_rect
-    right = pygame.Rect(title.right - 300, title.y, 300, title.height)
-    assert (
-        surface.subsurface(right).get_buffer().raw
-        == expected.subsurface(right).get_buffer().raw
-    )
-
-
-def assert_panel_buttons_drawn_dimmed(surface, theme, layout, controls):
-    for (label_text, enabled), button in zip(
-        controls, panel_button_rects(layout, theme)
-    ):
-        expected = expected_button_surface(
-            label_text, theme, button.size, enabled=enabled
-        )
-        apply_scrim(expected)
-        assert pygame.image.tobytes(
-            surface.subsurface(button), "RGB"
-        ) == pygame.image.tobytes(expected, "RGB")
-
-
-def assert_dimmed_accent_blocks(surface, blocks, theme, accent_index=None):
-    accent = dimmed_color(theme.accent)
-    for index, block in enumerate(blocks):
-        expected = index == accent_index
-        for inset in range(2):
-            top = block.y + inset
-            bottom = block.bottom - 1 - inset
-            left = block.x + inset
-            right = block.right - 1 - inset
-            for x in range(block.left, block.right):
-                assert (surface.get_at((x, top))[:3] == accent) is expected
-                assert (surface.get_at((x, bottom))[:3] == accent) is expected
-            for y in range(block.top, block.bottom):
-                assert (surface.get_at((left, y))[:3] == accent) is expected
-                assert (surface.get_at((right, y))[:3] == accent) is expected
+def dimmed_color(color):
+    surface = pygame.Surface((1, 1))
+    surface.fill(color)
+    overlay = pygame.Surface((1, 1), pygame.SRCALPHA)
+    overlay.fill(SCRIM_RGBA)
+    surface.blit(overlay, (0, 0))
+    return surface.get_at((0, 0))[:3]
 
 
 def expected_status_line_surface(
@@ -2333,19 +2310,20 @@ def assert_status_lines(surface, theme, layout, player_count, texts):
         ) == pygame.image.tobytes(expected, "RGB")
 
 
-def assert_outline(surface, rect, theme, width, accent=True):
+def assert_outline(surface, rect, theme, width, accent=True, color=None):
     # Every pixel of the width-wide border on all four edges is (non-)accent.
+    color = theme.accent if color is None else color
     for inset in range(width):
         top = rect.y + inset
         bottom = rect.bottom - 1 - inset
         left = rect.x + inset
         right = rect.right - 1 - inset
         for x in range(rect.left, rect.right):
-            assert (surface.get_at((x, top))[:3] == theme.accent) is accent
-            assert (surface.get_at((x, bottom))[:3] == theme.accent) is accent
+            assert (surface.get_at((x, top))[:3] == color) is accent
+            assert (surface.get_at((x, bottom))[:3] == color) is accent
         for y in range(rect.top, rect.bottom):
-            assert (surface.get_at((left, y))[:3] == theme.accent) is accent
-            assert (surface.get_at((right, y))[:3] == theme.accent) is accent
+            assert (surface.get_at((left, y))[:3] == color) is accent
+            assert (surface.get_at((right, y))[:3] == color) is accent
 
 
 def assert_interior_unchanged(surface, baseline, rect, inset):
@@ -2361,10 +2339,20 @@ def assert_interior_unchanged(surface, baseline, rect, inset):
     ) == pygame.image.tobytes(baseline.subsurface(interior), "RGB")
 
 
-def assert_accent_blocks(surface, blocks, theme, accent_index=None):
+def assert_accent_blocks(
+    surface, blocks, theme, accent_index=None, *, dimmed=False
+):
+    color = dimmed_color(theme.accent) if dimmed else theme.accent
     for index, block in enumerate(blocks):
         # Player blocks use a width-2 accent outline when accented.
-        assert_outline(surface, block, theme, width=2, accent=index == accent_index)
+        assert_outline(
+            surface,
+            block,
+            theme,
+            width=2,
+            accent=index == accent_index,
+            color=color,
+        )
 
 
 def expected_player_block(player, font, theme, assets, width, height):
@@ -2701,7 +2689,7 @@ def test_game_screen_buy_wind_disabled_reasons_draw_disabled_and_ignore_click(
         (f"Buy Wind ({game.wind_buyback_cost})", False),
     ]
     if game.game_over:
-        assert_panel_buttons_drawn_dimmed(surface, theme, layout, controls)
+        assert_panel_buttons_drawn(surface, theme, layout, controls, dimmed=True)
     else:
         assert_panel_buttons_drawn(surface, theme, layout, controls)
 
@@ -2714,7 +2702,7 @@ def test_game_screen_buy_wind_disabled_reasons_draw_disabled_and_ignore_click(
     surface = pygame.Surface(layout.window_size)
     screen.draw(surface, layout)
     if game.game_over:
-        assert_status_text_dimmed(surface, theme, layout, expected_status)
+        assert_status_text(surface, theme, layout, expected_status, dimmed=True)
     else:
         assert_status_text(surface, theme, layout, expected_status)
 
@@ -2762,14 +2750,15 @@ def test_game_screen_game_over_without_winner_draws_game_over_status_and_no_acce
 
     screen.draw(surface, layout)
 
-    assert_status_text_dimmed(surface, theme, layout, "Game over")
+    assert_status_text(surface, theme, layout, "Game over", dimmed=True)
     blocks = player_block_rects(layout, theme, 3, 24)
-    assert_dimmed_accent_blocks(surface, blocks, theme)
-    assert_panel_buttons_drawn_dimmed(
+    assert_accent_blocks(surface, blocks, theme, dimmed=True)
+    assert_panel_buttons_drawn(
         surface,
         theme,
         layout,
         [("End Turn", False), ("Exchange", False), ("Buy Wind (3)", False)],
+        dimmed=True,
     )
 
 
@@ -2809,9 +2798,9 @@ def test_game_screen_game_over_winner_status_accent_and_rack_and_buttons():
 
     screen.draw(surface, layout)
 
-    assert_status_text_dimmed(surface, theme, layout, "Bob wins")
+    assert_status_text(surface, theme, layout, "Bob wins", dimmed=True)
     blocks = player_block_rects(layout, theme, 3, 24)
-    assert_dimmed_accent_blocks(surface, blocks, theme, accent_index=1)
+    assert_accent_blocks(surface, blocks, theme, accent_index=1, dimmed=True)
     slots = rack_slots(layout, theme.gap)
     assert surface.get_at(slots[0].center)[:3] == dimmed_color(
         scaled_center(
@@ -2824,11 +2813,12 @@ def test_game_screen_game_over_winner_status_accent_and_rack_and_buttons():
             assets.tile(Tile(Color.RED, Shape.FLOWER)), cell, theme.background
         )
     )
-    assert_panel_buttons_drawn_dimmed(
+    assert_panel_buttons_drawn(
         surface,
         theme,
         layout,
         [("End Turn", False), ("Exchange", False), ("Buy Wind (3)", False)],
+        dimmed=True,
     )
 
 
@@ -2845,9 +2835,9 @@ def test_game_screen_game_over_winner_not_in_players_has_no_accent():
 
     screen.draw(surface, layout)
 
-    assert_status_text_dimmed(surface, theme, layout, "Zoe wins")
+    assert_status_text(surface, theme, layout, "Zoe wins", dimmed=True)
     blocks = player_block_rects(layout, theme, 2, 24)
-    assert_dimmed_accent_blocks(surface, blocks, theme)
+    assert_accent_blocks(surface, blocks, theme, dimmed=True)
 
 
 @pytest.mark.parametrize(
@@ -3765,7 +3755,7 @@ def test_game_screen_game_over_ignores_mouse_motion_press_release_and_escape():
     assert snapshot_game(game) == before
     assert switches == []
     assert screen._overlay_visible() is True
-    assert_status_text_dimmed(surface, theme, layout, "Alice wins")
+    assert_status_text(surface, theme, layout, "Alice wins", dimmed=True)
     assert surface.get_at(
         screen._overlay_card_rect(layout).center
     )[:3] == theme.background
@@ -5055,7 +5045,7 @@ def test_game_screen_inactive_panel_buttons_disabled_and_ignore_clicks(
         (expected_buy_label, False),
     ]
     if finished:
-        assert_panel_buttons_drawn_dimmed(surface, theme, layout, controls)
+        assert_panel_buttons_drawn(surface, theme, layout, controls, dimmed=True)
     else:
         assert_panel_buttons_drawn(surface, theme, layout, controls)
     before = snapshot_game(game) if game is not None else None
@@ -5679,8 +5669,8 @@ def test_game_screen_winning_wind_play_ends_game_and_disables_panel():
     assert screen.exchange_selection == set()
     surface = pygame.Surface(layout.window_size)
     screen.draw(surface, layout)
-    assert_status_text_dimmed(surface, theme, layout, "Alice wins")
-    assert_panel_buttons_drawn_dimmed(
+    assert_status_text(surface, theme, layout, "Alice wins", dimmed=True)
+    assert_panel_buttons_drawn(
         surface,
         theme,
         layout,
@@ -5689,6 +5679,7 @@ def test_game_screen_winning_wind_play_ends_game_and_disables_panel():
             ("Exchange", False),
             ("Buy Wind (3)", False),
         ],
+        dimmed=True,
     )
     card = screen._overlay_card_rect(layout)
     assert surface.get_at(card.center)[:3] == theme.background
@@ -5762,30 +5753,21 @@ def test_game_screen_wind_cancel_paths_at_each_stage(
     assert surface.get_at(slots[0].topleft)[:3] != theme.accent
 
 
-def dimmed_color(color, alpha=128):
-    surface = pygame.Surface((1, 1))
-    surface.fill(color)
-    overlay = pygame.Surface((1, 1), pygame.SRCALPHA)
-    overlay.fill((0, 0, 0, alpha))
-    surface.blit(overlay, (0, 0))
-    return surface.get_at((0, 0))[:3]
-
-
 def make_finished_game(players, winner, reason):
     game = Game(Board(), players, 0)
     game._outcome = Outcome(winner, reason)
     return game
 
 
-def tile():
+def feather_tile():
     return Tile(Color.YELLOW, Shape.FEATHER)
 
 
 def test_game_screen_overlay_immediate_win_content():
     players = [
         make_player("Alice", pool=[], rack=[]),
-        make_player("Bob", pool=[tile(), tile()], rack=[tile()]),
-        make_player("Cara", pool=[], rack=[tile()]),
+        make_player("Bob", pool=[feather_tile(), feather_tile()], rack=[feather_tile()]),
+        make_player("Cara", pool=[], rack=[feather_tile()]),
     ]
     game = make_finished_game(players, players[0], EndReason.IMMEDIATE_WIN)
     screen, _theme, _assets, _switches = make_render_screen()
@@ -5803,9 +5785,17 @@ def test_game_screen_overlay_immediate_win_content():
 
 def test_game_screen_overlay_forced_pass_win_content():
     players = [
-        make_player("Alice", pool=[tile()], rack=[tile()]),
-        make_player("Bob", pool=[tile()], rack=[tile(), tile(), tile()]),
-        make_player("Cara", pool=[tile(), tile()], rack=[tile(), tile(), tile()]),
+        make_player("Alice", pool=[feather_tile()], rack=[feather_tile()]),
+        make_player(
+            "Bob",
+            pool=[feather_tile()],
+            rack=[feather_tile(), feather_tile(), feather_tile()],
+        ),
+        make_player(
+            "Cara",
+            pool=[feather_tile(), feather_tile()],
+            rack=[feather_tile(), feather_tile(), feather_tile()],
+        ),
     ]
     game = make_finished_game(players, players[0], EndReason.FORCED_PASS)
     screen, _theme, _assets, _switches = make_render_screen()
@@ -5844,8 +5834,8 @@ def test_game_screen_overlay_forced_pass_tie_content(
     players = [
         make_player(
             name,
-            pool=[] if index < player_count - 1 else [tile()] * 4,
-            rack=[tile()] if index < player_count - 1 else [],
+            pool=[] if index < player_count - 1 else [feather_tile()] * 4,
+            rack=[feather_tile()] if index < player_count - 1 else [],
         )
         for index, name in enumerate(
             ["Alice", "Bob", "Cara", "Dana"][:player_count]
@@ -5867,8 +5857,8 @@ def test_game_screen_overlay_forced_pass_tie_content(
 
 def test_game_screen_overlay_heading_uses_outcome_winner_outside_players():
     players = [
-        make_player("Alice", pool=[], rack=[tile()]),
-        make_player("Bob", pool=[], rack=[tile(), tile()]),
+        make_player("Alice", pool=[], rack=[feather_tile()]),
+        make_player("Bob", pool=[], rack=[feather_tile(), feather_tile()]),
     ]
     game = make_finished_game(
         players, make_player("Zoe"), EndReason.IMMEDIATE_WIN
@@ -5911,7 +5901,7 @@ def test_game_screen_no_overlay_unless_game_over_and_outcome_both_set():
 def test_game_screen_overlay_entered_finished_is_drawn_once_and_stays_put():
     players = [
         make_player("Alice", pool=[], rack=[]),
-        make_player("Bob", pool=[], rack=[tile()]),
+        make_player("Bob", pool=[], rack=[feather_tile()]),
     ]
     game = make_finished_game(players, players[0], EndReason.FORCED_PASS)
     screen, theme, _assets, switches = make_render_screen()
@@ -5939,8 +5929,8 @@ def test_game_screen_overlay_card_geometry_and_fit_at_800_by_600():
     players = [
         make_player(
             name,
-            pool=[tile()] * index,
-            rack=[tile()] if index != 2 else [],
+            pool=[feather_tile()] * index,
+            rack=[feather_tile()] if index != 2 else [],
         )
         for index, name in enumerate(["Alice", "Bob", "Cara", "Dana"])
     ]
@@ -6032,7 +6022,7 @@ def test_game_screen_overlay_blocks_input_outside_buttons():
 def test_game_screen_winning_place_action_leaves_no_residual_input_state():
     tile_a = Tile(Color.YELLOW, Shape.FEATHER)
     alice = make_player("Alice", rack=[tile_a], pool=[])
-    bob = make_player("Bob", rack=[tile()], pool=[tile()])
+    bob = make_player("Bob", rack=[feather_tile()], pool=[feather_tile()])
     game = Game(Board(), [alice, bob], 0)
     screen, theme, _assets, switches = make_render_screen()
     _surface, layout = enter_and_draw(screen, game)
@@ -6058,7 +6048,7 @@ def test_game_screen_winning_place_action_leaves_no_residual_input_state():
 
 
 def test_game_screen_return_to_setup_button_switches_without_payload():
-    players = [make_player("Alice", rack=[tile()]), make_player("Bob")]
+    players = [make_player("Alice", rack=[feather_tile()]), make_player("Bob")]
     game = make_finished_game(players, players[0], EndReason.FORCED_PASS)
     screen, _theme, _assets, switches = make_render_screen()
     screen.enter(game)
@@ -6071,7 +6061,7 @@ def test_game_screen_return_to_setup_button_switches_without_payload():
 
 
 def test_game_screen_new_game_disabled_without_context_and_return_still_works():
-    players = [make_player("Alice", rack=[tile()]), make_player("Bob")]
+    players = [make_player("Alice", rack=[feather_tile()]), make_player("Bob")]
     game = make_finished_game(players, players[0], EndReason.FORCED_PASS)
     screen, theme, _assets, switches = make_render_screen()
     screen.enter(game)
@@ -6094,7 +6084,7 @@ def test_game_screen_new_game_disabled_without_context_and_return_still_works():
 
 
 def test_game_screen_new_game_replaces_finished_game_and_resets_input_state():
-    players = [make_player("Alice", rack=[tile()]), make_player("Bob")]
+    players = [make_player("Alice", rack=[feather_tile()]), make_player("Bob")]
     old_game = make_finished_game(players, players[0], EndReason.FORCED_PASS)
     new_game = Game(Board(), [make_player("Alice"), make_player("Bob")], 0)
     calls = []
@@ -6146,9 +6136,11 @@ def test_game_screen_new_game_replaces_finished_game_and_resets_input_state():
     assert switches == []
 
 
-@pytest.mark.parametrize("failure", ["raises", "invalid-object", "none"])
+@pytest.mark.parametrize(
+    "failure", ["raises", "key-error", "invalid-object", "none"]
+)
 def test_game_screen_new_game_failure_keeps_state_and_retries(failure):
-    players = [make_player("Alice", rack=[tile()]), make_player("Bob")]
+    players = [make_player("Alice", rack=[feather_tile()]), make_player("Bob")]
     old_game = make_finished_game(players, players[0], EndReason.FORCED_PASS)
     new_game = Game(Board(), [make_player("Alice"), make_player("Bob")], 0)
     calls = []
@@ -6158,6 +6150,8 @@ def test_game_screen_new_game_failure_keeps_state_and_retries(failure):
         if len(calls) == 1:
             if failure == "raises":
                 raise RuntimeError("boom")
+            if failure == "key-error":
+                raise KeyError("boom")
             if failure == "none":
                 return None
             return object()
@@ -6197,7 +6191,7 @@ def test_game_screen_new_game_failure_keeps_state_and_retries(failure):
 
 
 def test_game_screen_failed_enter_keeps_existing_game_and_context():
-    players = [make_player("Alice", rack=[tile()]), make_player("Bob")]
+    players = [make_player("Alice", rack=[feather_tile()]), make_player("Bob")]
     old_game = make_finished_game(players, players[0], EndReason.FORCED_PASS)
     new_game = Game(Board(), [make_player("Alice"), make_player("Bob")], 0)
     snapshot = SetupSnapshot(("Alice", "Bob"), 0)
@@ -6220,7 +6214,7 @@ def test_game_screen_failed_enter_keeps_existing_game_and_context():
 
 
 def test_game_screen_plain_game_enter_clears_factory_and_snapshot():
-    players = [make_player("Alice", rack=[tile()]), make_player("Bob")]
+    players = [make_player("Alice", rack=[feather_tile()]), make_player("Bob")]
     finished_game = make_finished_game(
         players, players[0], EndReason.FORCED_PASS
     )
@@ -6248,7 +6242,7 @@ def test_game_screen_plain_game_enter_clears_factory_and_snapshot():
 
 
 def test_game_screen_overlay_buttons_follow_resize():
-    players = [make_player("Alice", rack=[tile()]), make_player("Bob")]
+    players = [make_player("Alice", rack=[feather_tile()]), make_player("Bob")]
     game = make_finished_game(players, players[0], EndReason.FORCED_PASS)
     screen, _theme, _assets, switches = make_render_screen()
     screen.enter(game)
@@ -6278,8 +6272,8 @@ def test_game_screen_overlay_buttons_follow_resize():
 
 def test_app_new_game_after_setup_uses_factory_snapshot_and_seed_none():
     first_players = [
-        make_player("Alice", pool=[], rack=[tile()]),
-        make_player("Bob", pool=[], rack=[tile(), tile()]),
+        make_player("Alice", pool=[], rack=[feather_tile()]),
+        make_player("Bob", pool=[], rack=[feather_tile(), feather_tile()]),
     ]
     first_game = make_finished_game(
         first_players, first_players[0], EndReason.FORCED_PASS
@@ -6324,7 +6318,7 @@ def test_app_new_game_after_setup_uses_factory_snapshot_and_seed_none():
 
 
 def test_app_return_to_setup_from_game_overlay_resets_setup_form():
-    players = [make_player("Alice", rack=[tile()]), make_player("Bob")]
+    players = [make_player("Alice", rack=[feather_tile()]), make_player("Bob")]
     game = make_finished_game(players, players[0], EndReason.FORCED_PASS)
     app = App(game_factory=lambda _names, _index, _seed: game)
     setup = app.manager.current_screen

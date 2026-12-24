@@ -51,13 +51,16 @@ OVERLAY_BUTTON_WIDTH = (
 ) // 2
 OVERLAY_HEADING_FONT_SIZE = 32
 OVERLAY_TEXT_FONT_SIZE = 22
-OVERLAY_HEADING_TOP = 24
+OVERLAY_LINE_GAP = 4
+OVERLAY_HEADING_TOP = OVERLAY_PADDING
 OVERLAY_HEADING_HEIGHT = 32
-OVERLAY_REASON_TOP = 60
+OVERLAY_REASON_TOP = OVERLAY_HEADING_TOP + OVERLAY_HEADING_HEIGHT + OVERLAY_LINE_GAP
 OVERLAY_REASON_HEIGHT = 24
-OVERLAY_COUNT_TOP = 88
+OVERLAY_COUNT_TOP = OVERLAY_REASON_TOP + OVERLAY_REASON_HEIGHT + OVERLAY_LINE_GAP
 OVERLAY_COUNT_HEIGHT = 18
 OVERLAY_SCRIM_RGBA = (0, 0, 0, 128)
+# Copies EndReason.IMMEDIATE_WIN and EndReason.FORCED_PASS from latice.game.
+# Keep in sync: UI modules intentionally do not import the engine at runtime.
 REASON_IMMEDIATE_WIN = "IMMEDIATE_WIN"
 REASON_FORCED_PASS = "FORCED_PASS"
 BUTTON_HEIGHT = 40
@@ -856,15 +859,13 @@ class GameScreen(Screen):
             return ""
         outcome = game.outcome
         if getattr(outcome.reason, "name", None) == REASON_IMMEDIATE_WIN:
-            winner = outcome.winner
-            name = "" if winner is None else winner.name
-            return f"{name} ran out of tiles."
-        tied = [player.name for player in self._tied_players()]
+            return f"{outcome.winner.name} ran out of tiles."
         if outcome.winner is not None:
             return (
                 f"No moves remain. {outcome.winner.name} has the fewest "
                 "tiles left."
             )
+        tied = [player.name for player in self._tied_players()]
         return (
             f"No moves remain. {self._format_names(tied)} have the fewest "
             "tiles left."
@@ -951,7 +952,7 @@ class GameScreen(Screen):
             if new_game is None:
                 return
             self._validate_game_payload(new_game)
-        except (RuntimeError, TypeError, ValueError):
+        except Exception:  # noqa: BLE001 - factory/validation failure must not crash
             return
         self.game = new_game  # type: ignore[assignment]
         self._reset_input_state()
