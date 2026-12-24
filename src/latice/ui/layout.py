@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import pygame
 
@@ -8,14 +8,53 @@ TITLE_HEIGHT = 64
 BOARD_DIMENSION = 9
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class Layout:
     window_size: tuple[int, int]
-    content_rect: pygame.Rect
-    title_rect: pygame.Rect
-    board_rect: pygame.Rect
-    rack_rect: pygame.Rect
-    panel_rect: pygame.Rect
+    _content_rect: pygame.Rect = field(repr=False)
+    _title_rect: pygame.Rect = field(repr=False)
+    _board_rect: pygame.Rect = field(repr=False)
+    _panel_rect: pygame.Rect = field(repr=False)
+
+    def __init__(
+        self,
+        window_size: tuple[int, int],
+        content_rect: pygame.Rect,
+        title_rect: pygame.Rect,
+        board_rect: pygame.Rect,
+        panel_rect: pygame.Rect,
+    ) -> None:
+        object.__setattr__(self, "window_size", tuple(window_size))
+        object.__setattr__(self, "_content_rect", pygame.Rect(content_rect))
+        object.__setattr__(self, "_title_rect", pygame.Rect(title_rect))
+        object.__setattr__(self, "_board_rect", pygame.Rect(board_rect))
+        object.__setattr__(self, "_panel_rect", pygame.Rect(panel_rect))
+
+    @property
+    def content_rect(self) -> pygame.Rect:
+        return pygame.Rect(self._content_rect)
+
+    @property
+    def title_rect(self) -> pygame.Rect:
+        return pygame.Rect(self._title_rect)
+
+    @property
+    def board_rect(self) -> pygame.Rect:
+        return pygame.Rect(self._board_rect)
+
+    @property
+    def rack_rect(self) -> pygame.Rect:
+        board = self._board_rect
+        return pygame.Rect(
+            board.x,
+            board.bottom + GAP,
+            board.width,
+            board.width // BOARD_DIMENSION,
+        )
+
+    @property
+    def panel_rect(self) -> pygame.Rect:
+        return pygame.Rect(self._panel_rect)
 
 
 def compute_layout(window_size: tuple[int, int]) -> Layout:
@@ -44,12 +83,4 @@ def compute_layout(window_size: tuple[int, int]) -> Layout:
         board_side,
         board_side,
     )
-    rack_rect = pygame.Rect(
-        board_rect.x,
-        board_rect.bottom + GAP,
-        board_side,
-        rack_height,
-    )
-    return Layout(
-        window_size, content_rect, title_rect, board_rect, rack_rect, panel_rect
-    )
+    return Layout(window_size, content_rect, title_rect, board_rect, panel_rect)

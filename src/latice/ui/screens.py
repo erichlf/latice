@@ -1,5 +1,7 @@
+from __future__ import annotations
+
 from collections.abc import Callable, Sequence
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 import pygame
 
@@ -7,6 +9,10 @@ from latice.assets import AssetLoader
 from latice.ui.layout import BOARD_DIMENSION, Layout, compute_layout
 from latice.ui.manager import ScreenId
 from latice.ui.theme import Theme
+
+if TYPE_CHECKING:
+    from latice.game import Payment
+    from latice.tiles import Tile
 
 GameFactory = Callable[[Sequence[str], int, int | None], object]
 
@@ -16,6 +22,7 @@ COUNT_BUTTON_GAP = 8
 COUNT_BUTTON_STRIDE = COUNT_BUTTON_WIDTH + COUNT_BUTTON_GAP
 NAME_FIELD_WIDTH = 400
 NAME_FIELD_HEIGHT = 40
+MAX_NAME_LENGTH = 40
 NAME_FIELD_TOP = 56
 NAME_FIELD_GAP = 8
 NAME_FIELD_STRIDE = NAME_FIELD_HEIGHT + NAME_FIELD_GAP
@@ -69,24 +76,20 @@ class SwitchTo(Protocol):
     ) -> None: ...
 
 
-class TileProtocol(Protocol):
-    is_wind: bool
-
-
 class BoardProtocol(Protocol):
-    def tile_at(self, pos: tuple[int, int]) -> object | None: ...
+    def tile_at(self, pos: tuple[int, int]) -> Tile | None: ...
 
     def is_sun_square(self, pos: tuple[int, int]) -> bool: ...
 
     def is_moon_square(self, pos: tuple[int, int]) -> bool: ...
 
-    def can_place(self, tile: TileProtocol, pos: tuple[int, int]) -> bool: ...
+    def can_place(self, tile: Tile, pos: tuple[int, int]) -> bool: ...
 
 
 class PlayerProtocol(Protocol):
     name: str
-    pool: Sequence[object]
-    rack: Sequence[TileProtocol]
+    pool: Sequence[Tile]
+    rack: Sequence[Tile]
     sunstones: int
     halfstones: int
 
@@ -107,7 +110,7 @@ class GameProtocol(Protocol):
         self,
         index: int,
         pos: tuple[int, int],
-        payment: object | None = None,
+        payment: Payment | None = None,
     ) -> object: ...
 
 
@@ -131,8 +134,28 @@ class Screen:
     def enter(self, payload: object | None = None) -> None:
         return None
 
+    def layout_changed(self, layout: Layout) -> None:
+        return None
+
     def draw(self, surface: pygame.Surface, layout: Layout) -> None:
         return None
+
+    @staticmethod
+    def _fit_text(
+        font: pygame.font.Font, text: str, max_width: int
+    ) -> str:
+        if not text or max_width <= 0:
+            return ""
+        if font.size(text)[0] <= max_width:
+            return text
+        low, high = 0, len(text)
+        while low < high:
+            mid = (low + high + 1) // 2
+            if font.size(text[:mid])[0] <= max_width:
+                low = mid
+            else:
+                high = mid - 1
+        return text[:low]
 
     @staticmethod
     def _blit_text(
@@ -142,9 +165,12 @@ class Screen:
         color: tuple[int, int, int],
         rect: pygame.Rect,
     ) -> None:
+        fitted = Screen._fit_text(font, text, rect.width - 4)
+        if not fitted:
+            return
         previous = surface.get_clip()
         surface.set_clip(rect)
-        rendered = font.render(text, True, color)
+        rendered = font.render(fitted, True, color)
         surface.blit(
             rendered,
             (rect.x + 4, rect.centery - rendered.get_height() // 2),
@@ -167,6 +193,7 @@ class SetupScreen(Screen):
         self.game_factory = game_factory
         self.seed = seed
         self._layout = compute_layout((1200, 800))
+        self._text_input_active = False
         self._reset_form()
 
     def _get_name(self, slot: int) -> str:
@@ -175,6 +202,30 @@ class SetupScreen(Screen):
     def _set_name(self, slot: int, value: str) -> None:
         setattr(self, f"name_{slot}", value)
 
+    def _append_name_text(self, slot: int, text: str) -> None:
+        printable = "".join(char for char in text if char.isprintable())
+        remaining = MAX_NAME_LENGTH - len(self._get_name(slot))
+        if not printable or remaining <= 0:
+            return
+        self._set_name(
+            slot, self._get_name(slot) + printable[:remaining]
+        )
+
+    def _sync_text_input(self) -> None:
+        should_be_active = self.focused_control.startswith("name_")
+        if should_be_active == self._text_input_active:
+            return
+        self._text_input_active = should_be_active
+        if should_be_active:
+            pygame.key.start_text_input()
+        else:
+            pygame.key.stop_text_input()
+
+    def _stop_text_input(self) -> None:
+        if self._text_input_active:
+            self._text_input_active = False
+            pygame.key.stop_text_input()
+
     def _reset_form(self) -> None:
         self.player_count = 2
         for slot in range(1, 5):
@@ -182,6 +233,7 @@ class SetupScreen(Screen):
         self.starting_player_index = 0
         self.error_message = None
         self.focused_control = "name_1"
+        self._sync_text_input()
         self._set_rects(self._layout)
 
     def _set_rects(self, layout: Layout) -> None:
@@ -267,34 +319,41 @@ class SetupScreen(Screen):
     def enter(self, payload: object | None = None) -> None:
         self._reset_form()
 
+    def layout_changed(self, layout: Layout) -> None:
+        self._set_rects(layout)
+
     def handle_event(self, event: pygame.event.Event) -> None:
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             self._handle_click(event.pos)
         elif event.type == pygame.KEYDOWN:
             self._handle_key_down(event)
+        elif event.type == pygame.TEXTINPUT:
+            self._handle_text_input(event)
 
-    @staticmethod
-    def _typed_char(event: pygame.event.Event) -> str | None:
-        text = getattr(event, "unicode", "")
-        if text:
-            return text[0] if text[0].isprintable() else None
-        if 32 <= event.key <= 126:
-            return chr(event.key)
-        return None
+    def _handle_text_input(self, event: pygame.event.Event) -> None:
+        if not self.focused_control.startswith("name_"):
+            return
+        slot = int(self.focused_control.removeprefix("name_"))
+        self._append_name_text(slot, getattr(event, "text", ""))
+        self.error_message = None
 
     def _focus_controls(self) -> list[str]:
         names = [f"name_{index}" for index in range(1, self.player_count + 1)]
         return ["count", *names, "starting", "start"]
 
+    def _set_focus(self, control: str) -> None:
+        self.focused_control = control
+        self._sync_text_input()
+
     def _move_focus_tab(self, step: int) -> None:
         controls = self._focus_controls()
         index = controls.index(self.focused_control)
-        self.focused_control = controls[(index + step) % len(controls)]
+        self._set_focus(controls[(index + step) % len(controls)])
 
     def _advance_focus(self) -> None:
         controls = self._focus_controls()
         index = controls.index(self.focused_control)
-        self.focused_control = controls[min(index + 1, len(controls) - 1)]
+        self._set_focus(controls[min(index + 1, len(controls) - 1)])
 
     @staticmethod
     def _is_plain_int(value: object) -> bool:
@@ -308,6 +367,11 @@ class SetupScreen(Screen):
             name = self._get_name(slot).strip()
             if not name:
                 return f"Player {slot} name must not be empty."
+            if len(name) > MAX_NAME_LENGTH:
+                return (
+                    f"Player {slot} name must be at most "
+                    f"{MAX_NAME_LENGTH} characters."
+                )
             for earlier_slot, earlier_name in enumerate(stripped_names, start=1):
                 if name == earlier_name:
                     return f"Player {slot} name duplicates Player {earlier_slot}."
@@ -330,6 +394,7 @@ class SetupScreen(Screen):
             for slot in range(1, self.player_count + 1)
         ]
         game = self.game_factory(names, self.starting_player_index, self.seed)
+        self._stop_text_input()
         self.switch_to(ScreenId.GAME, game)
 
     def _handle_key_down(self, event: pygame.event.Event) -> None:
@@ -375,32 +440,27 @@ class SetupScreen(Screen):
                     index = max(0, index - 1)
                 else:
                     index = min(controls.index("starting"), index + 1)
-                self.focused_control = controls[index]
+                self._set_focus(controls[index])
             elif event.key == pygame.K_RETURN:
                 self._advance_focus()
             elif event.key == pygame.K_BACKSPACE:
                 self._set_name(slot, self._get_name(slot)[:-1])
                 self.error_message = None
-            else:
-                char = self._typed_char(event)
-                if char is not None:
-                    self._set_name(slot, self._get_name(slot) + char)
-                    self.error_message = None
 
     def _handle_click(self, pos: tuple[int, int]) -> None:
         for index, rect in enumerate(self._count_button_rects):
             if rect.collidepoint(pos):
                 self._set_player_count(2 + index)
-                self.focused_control = "count"
+                self._set_focus("count")
                 return
         for index, rect in enumerate(self._name_rects):
             if rect.collidepoint(pos):
-                self.focused_control = f"name_{index + 1}"
+                self._set_focus(f"name_{index + 1}")
                 return
         for index, rect in enumerate(self._radio_rects):
             if rect.collidepoint(pos):
                 self._set_starting_index(index)
-                self.focused_control = "starting"
+                self._set_focus("starting")
                 return
         if self._start_rect.collidepoint(pos):
             self._attempt_start()
@@ -490,11 +550,75 @@ class GameScreen(Screen):
         super().__init__(theme, assets, switch_to)
         self.game: GameProtocol | None = None
         self._layout = compute_layout((1200, 800))
+        self._scaled_cache: dict[
+            tuple[pygame.Surface, tuple[int, int]], pygame.Surface
+        ] = {}
         self._reset_input_state()
 
+    @staticmethod
+    def _validate_player(player: object, label: str) -> None:
+        if player is None:
+            raise TypeError(f"game payload {label} must not be None")
+        for attr in ("name", "pool", "rack", "sunstones", "halfstones"):
+            if not hasattr(player, attr):
+                raise TypeError(f"game payload {label} must provide {attr}")
+        if not isinstance(player.name, str):
+            raise TypeError(f"game payload {label} name must be a str")
+        for attr in ("pool", "rack"):
+            try:
+                len(getattr(player, attr))
+            except TypeError as error:
+                raise TypeError(
+                    f"game payload {label} {attr} must be sized"
+                ) from error
+        for attr in ("sunstones", "halfstones"):
+            value = getattr(player, attr)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(f"game payload {label} {attr} must be an int")
+
+    @staticmethod
+    def _validate_game_payload(payload: object | None) -> None:
+        if payload is None:
+            return
+        if not callable(getattr(payload, "place_tile", None)):
+            raise TypeError("game payload must provide a callable place_tile")
+        board = getattr(payload, "board", None)
+        if board is None:
+            raise TypeError("game payload must provide a board")
+        for method in ("tile_at", "is_sun_square", "is_moon_square", "can_place"):
+            if not callable(getattr(board, method, None)):
+                raise TypeError(f"game payload board must provide {method}()")
+        for attr in ("game_over", "is_next_move_free"):
+            if not isinstance(getattr(payload, attr, None), bool):
+                raise TypeError(f"game payload {attr} must be a bool")
+        players = getattr(payload, "players", None)
+        if players is None:
+            raise TypeError("game payload must provide players")
+        try:
+            player_list = list(players)
+        except TypeError as error:
+            raise TypeError("game payload players must be iterable") from error
+        for player in player_list:
+            GameScreen._validate_player(player, "player")
+        if not hasattr(payload, "current_player"):
+            raise TypeError("game payload must provide current_player")
+        GameScreen._validate_player(payload.current_player, "current_player")
+        if not hasattr(payload, "outcome"):
+            raise TypeError("game payload must provide outcome")
+        outcome = payload.outcome
+        if outcome is not None:
+            if not hasattr(outcome, "winner"):
+                raise TypeError("game payload outcome must provide winner")
+            if outcome.winner is not None:
+                GameScreen._validate_player(outcome.winner, "outcome winner")
+
     def enter(self, payload: object | None = None) -> None:
+        self._validate_game_payload(payload)
         self.game = payload  # type: ignore[assignment]
         self._reset_input_state()
+
+    def layout_changed(self, layout: Layout) -> None:
+        self._layout = layout
 
     def _reset_input_state(self) -> None:
         self.selected_index: int | None = None
@@ -531,7 +655,17 @@ class GameScreen(Screen):
         self._pressed_was_selected = False
         self._clear_feedback()
 
-    def _selected_tile(self) -> TileProtocol | None:
+    def _scaled(
+        self, image: pygame.Surface, size: Sequence[int]
+    ) -> pygame.Surface:
+        key = (image, (int(size[0]), int(size[1])))
+        scaled = self._scaled_cache.get(key)
+        if scaled is None:
+            scaled = pygame.transform.smoothscale(image, key[1])
+            self._scaled_cache[key] = scaled
+        return scaled
+
+    def _selected_tile(self) -> Tile | None:
         game = self.game
         if game is None or self.selected_index is None:
             return None
@@ -611,6 +745,9 @@ class GameScreen(Screen):
         return None
 
     def handle_event(self, event: pygame.event.Event) -> None:
+        if event.type == pygame.WINDOWFOCUSLOST:
+            self._clear_selection()
+            return
         game = self.game
         if game is None or game.game_over:
             return
@@ -730,14 +867,14 @@ class GameScreen(Screen):
                     row_edges[row + 1] - row_edges[row],
                 )
                 if image is not None:
-                    scaled = pygame.transform.smoothscale(image, cell.size)
+                    scaled = self._scaled(image, cell.size)
                     surface.blit(scaled, cell.topleft)
                 if (
                     selected_tile is not None
                     and hover_cell == pos
                     and pos in legal_cells
                 ):
-                    preview = pygame.transform.smoothscale(
+                    preview = self._scaled(
                         self.assets.tile(selected_tile), cell.size
                     )
                     surface.blit(preview, cell.topleft)
@@ -757,7 +894,7 @@ class GameScreen(Screen):
         side = rack_rect.height
         for index, slot in enumerate(self._slot_rects(layout)):
             if index < len(rack):
-                scaled = pygame.transform.smoothscale(
+                scaled = self._scaled(
                     self.assets.tile(rack[index]), (side, side)
                 )
                 surface.blit(scaled, slot.topleft)
@@ -801,9 +938,7 @@ class GameScreen(Screen):
         previous = surface.get_clip()
         surface.set_clip(line_rect)
         icon_rect = pygame.Rect(x, line_rect.y, linesize, linesize)
-        scaled = pygame.transform.smoothscale(
-            image, (linesize, linesize)
-        )
+        scaled = self._scaled(image, (linesize, linesize))
         surface.blit(scaled, icon_rect.topleft)
         x = icon_rect.right + 4
         rendered = font.render(str(count), True, self.theme.text)
@@ -936,12 +1071,20 @@ class GameScreen(Screen):
             rendered = self.theme.get_font(24).render(
                 status, True, self.theme.text
             )
-            previous = surface.get_clip()
-            surface.set_clip(title_rect)
-            surface.blit(
-                rendered, rendered.get_rect(midright=title_rect.midright)
+            status_left = title_rect.x + title.get_width() + self.theme.gap
+            status_rect = pygame.Rect(
+                status_left,
+                title_rect.y,
+                max(0, title_rect.right - status_left),
+                title_rect.height,
             )
-            surface.set_clip(previous)
+            if status_rect.width > 0:
+                previous = surface.get_clip()
+                surface.set_clip(status_rect)
+                surface.blit(
+                    rendered, rendered.get_rect(midright=title_rect.midright)
+                )
+                surface.set_clip(previous)
         self._draw_board(surface, layout)
         self._draw_rack(surface, layout)
         self._draw_panel(surface, layout)

@@ -2,10 +2,14 @@ from pathlib import Path
 
 import pygame
 
-from latice.tiles import Tile
-
 
 class AssetLoader:
+    """Loads and caches asset surfaces.
+
+    Returned surfaces are shared and cached per instance: callers must
+    not mutate them, as later callers receive the same object.
+    """
+
     def __init__(self, base_dir: str | Path | None = None) -> None:
         if base_dir is None:
             base_dir = Path(__file__).resolve().parent / "assets" / "images"
@@ -18,18 +22,34 @@ class AssetLoader:
         path = self._base_dir / filename
         if not path.is_file():
             raise FileNotFoundError(f"asset not found: {path}")
-        surface = pygame.image.load(str(path)).convert_alpha()
+        surface = pygame.image.load(str(path))
+        if pygame.display.get_init() and pygame.display.get_surface() is not None:
+            surface = surface.convert_alpha()
         self._cache[filename] = surface
         return surface
 
-    def tile(self, tile: Tile) -> pygame.Surface:
-        if not isinstance(tile, Tile):
-            raise TypeError("tile must be a Tile")
+    def tile(self, tile: object) -> pygame.Surface:
+        for attr in ("is_wind", "color", "shape"):
+            if not hasattr(tile, attr):
+                raise TypeError(f"tile must provide {attr}")
+        if not isinstance(tile.is_wind, bool):
+            raise TypeError("tile is_wind must be a bool")
+        if (tile.color is None) != (tile.shape is None):
+            raise ValueError("tile color and shape must both be set or both be None")
+        if tile.is_wind != (tile.color is None):
+            raise ValueError("tile is_wind must match color and shape being unset")
         if tile.is_wind:
             return self._load("wind.png")
-        return self._load(
-            f"tile_{tile.color.name.lower()}_{tile.shape.name.lower()}.png"
-        )
+        names = []
+        for attr in ("color", "shape"):
+            name = getattr(getattr(tile, attr), "name", None)
+            if not isinstance(name, str) or not name:
+                raise TypeError(f"tile {attr} must have a valid name")
+            names.append(name.lower())
+        filename = f"tile_{names[0]}_{names[1]}.png"
+        if not (self._base_dir / filename).is_file():
+            raise ValueError(f"unknown tile color/shape: {names[0]}/{names[1]}")
+        return self._load(filename)
 
     def sun_square(self) -> pygame.Surface:
         return self._load("sun_square.png")
