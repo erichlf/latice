@@ -1175,19 +1175,13 @@ def scaled_center(surface, rect, background):
     return canvas.get_at((rect.width // 2, rect.height // 2))[:3]
 
 
-def test_game_screen_ignores_input_and_update():
+def test_game_screen_ignores_return_space_and_update_without_switching():
     screen, _theme, _assets, switches = make_render_screen()
     screen.enter(None)
 
     assert screen.update(0.25) is None
     screen.handle_event(keydown(pygame.K_RETURN))
     screen.handle_event(keydown(pygame.K_SPACE))
-    screen.handle_event(
-        pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(10, 10))
-    )
-    screen.handle_event(
-        pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=(10, 10))
-    )
 
     assert switches == []
 
@@ -1896,3 +1890,999 @@ def test_game_screen_draw_and_input_leave_game_state_unchanged():
 
     assert switches == []
     assert snapshot_game(game) == before
+
+
+def mouse_up(pos, button=1):
+    return pygame.event.Event(
+        pygame.MOUSEBUTTONUP, button=button, pos=pos
+    )
+
+
+def mouse_motion(pos):
+    return pygame.event.Event(
+        pygame.MOUSEMOTION, pos=pos, rel=(0, 0), buttons=(0, 0, 0)
+    )
+
+
+def release(screen, pos, button=1):
+    screen.handle_event(mouse_up(pos, button=button))
+
+
+def motion(screen, pos):
+    screen.handle_event(mouse_motion(pos))
+
+
+def make_placement_game(rack_tiles=None, board=None, pool_tiles=None):
+    if rack_tiles is None:
+        rack_tiles = [Tile(Color.YELLOW, Shape.FEATHER)]
+    if pool_tiles is None:
+        pool_tiles = [Tile(Color.RED, Shape.FLOWER)]
+    players = [
+        make_player("Alice", rack=rack_tiles, pool=pool_tiles),
+        make_player("Bob"),
+    ]
+    return Game(Board() if board is None else board, players, 0)
+
+
+def enter_and_draw(screen, game, size=(1200, 800)):
+    screen.enter(game)
+    return draw_screen(screen, size)
+
+
+def test_game_screen_click_select_then_board_press_places_color_tile():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(rack_tiles=[tile])
+    screen, theme, _assets, switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    cell = cell_rect(layout, 4, 4)
+
+    click(screen, slot.center)
+    assert screen.selected_index == 0
+    assert screen.dragging is True
+    release(screen, slot.center)
+    assert screen.dragging is False
+    assert screen.selected_index == 0
+
+    click(screen, cell.center)
+
+    assert game.board.tile_at((4, 4)) == tile
+    assert screen.selected_index is None
+    assert screen.dragging is False
+    assert switches == []
+
+
+def click_slot(screen, slot):
+    click(screen, slot.center)
+    release(screen, slot.center)
+
+
+def spy_place_tile(game):
+    calls = []
+    original = game.place_tile
+
+    def place_tile(index, pos, payment=None):
+        calls.append((index, pos, payment))
+        return original(index, pos, payment)
+
+    game.place_tile = place_tile
+    return calls
+
+
+def spy_can_place(board):
+    calls = []
+    original = board.can_place
+
+    def can_place(tile, pos):
+        calls.append(pos)
+        return original(tile, pos)
+
+    board.can_place = can_place
+    return calls
+
+
+def blocked_board():
+    board = Board()
+    board.seed((4, 4), WIND_TILE)
+    return board
+
+
+def test_game_screen_pressing_a_different_rack_tile_switches_selection():
+    tiles = [
+        Tile(Color.YELLOW, Shape.FEATHER),
+        Tile(Color.NAVY, Shape.TURTLE),
+    ]
+    game = make_placement_game(rack_tiles=tiles)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slots = rack_slots(layout, theme.gap)
+
+    click_slot(screen, slots[0])
+    assert screen.selected_index == 0
+
+    click(screen, slots[1].center)
+    assert screen.selected_index == 1
+    assert screen.dragging is True
+    release(screen, slots[1].center)
+    assert screen.selected_index == 1
+    assert screen.dragging is False
+
+
+def test_game_screen_drag_press_motion_release_places_on_legal_cell():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(rack_tiles=[tile])
+    screen, theme, _assets, switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    cell = cell_rect(layout, 4, 4)
+
+    click(screen, slot.center)
+    motion(screen, (slot.centerx + 1, slot.centery))
+    assert screen.selected_index == 0
+    assert screen.dragging is True
+    assert game.current_player.rack[0] == tile
+    motion(screen, cell.center)
+    release(screen, cell.center)
+
+    assert game.board.tile_at((4, 4)) == tile
+    assert screen.selected_index is None
+    assert screen.dragging is False
+    assert switches == []
+
+
+def test_game_screen_same_slot_release_keeps_new_selection():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(rack_tiles=[tile])
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+
+    click_slot(screen, slot)
+
+    assert screen.selected_index == 0
+    assert screen.dragging is False
+
+
+def test_game_screen_same_slot_release_deselects_tile_selected_before_press():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(rack_tiles=[tile])
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+
+    click_slot(screen, slot)
+    assert screen.selected_index == 0
+
+    click(screen, slot.center)
+    assert screen.dragging is True
+    assert screen.selected_index == 0
+    release(screen, slot.center)
+
+    assert screen.selected_index is None
+    assert screen.dragging is False
+
+
+def test_game_screen_release_on_different_slot_keeps_pressed_tile_selected():
+    tiles = [
+        Tile(Color.YELLOW, Shape.FEATHER),
+        Tile(Color.NAVY, Shape.TURTLE),
+    ]
+    game = make_placement_game(rack_tiles=tiles)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slots = rack_slots(layout, theme.gap)
+
+    click_slot(screen, slots[0])
+    click(screen, slots[0].center)
+    release(screen, slots[1].center)
+    assert screen.selected_index == 0
+    assert screen.dragging is False
+
+    click(screen, slots[1].center)
+    assert screen.selected_index == 1
+    release(screen, slots[0].center)
+    assert screen.selected_index == 1
+    assert screen.dragging is False
+    assert game.board.empty_squares() == [
+        (row, col) for row in range(9) for col in range(9)
+    ]
+
+
+def test_game_screen_release_outside_board_and_rack_keeps_selection():
+    tiles = [
+        Tile(Color.YELLOW, Shape.FEATHER),
+        Tile(Color.NAVY, Shape.TURTLE),
+    ]
+    game = make_placement_game(rack_tiles=tiles)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slots = rack_slots(layout, theme.gap)
+    places = [
+        layout.panel_rect.center,
+        layout.title_rect.center,
+        (0, 0),
+        ((slots[0].right + slots[1].left) // 2, slots[0].centery),
+        slots[2].center,
+    ]
+
+    click_slot(screen, slots[0])
+    for place in places:
+        click(screen, slots[0].center)
+        release(screen, place)
+        assert screen.selected_index == 0
+        assert screen.dragging is False
+    assert game.board.empty_squares() == [
+        (row, col) for row in range(9) for col in range(9)
+    ]
+
+
+@pytest.mark.parametrize("size", [(800, 600), (1200, 800), (1600, 1000)])
+def test_game_screen_board_hit_testing_centres_corners_edges_and_outside(size):
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(rack_tiles=[tile], board=blocked_board())
+    attempts = spy_can_place(game.board)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game, size)
+    slot = rack_slots(layout, theme.gap)[0]
+    click_slot(screen, slot)
+
+    for row in range(9):
+        for col in range(9):
+            rect = cell_rect(layout, row, col)
+            for point in (
+                rect.center,
+                rect.topleft,
+                (rect.right - 1, rect.bottom - 1),
+            ):
+                attempts.clear()
+                click(screen, point)
+                assert attempts == [(row, col)]
+
+    board = layout.board_rect
+    for point in (
+        (board.right, board.centery),
+        (board.centerx, board.bottom),
+        (board.right, board.bottom),
+        (board.x - 1, board.centery),
+        (board.centerx, board.y - 1),
+        layout.panel_rect.center,
+        layout.title_rect.center,
+    ):
+        attempts.clear()
+        click(screen, point)
+        assert attempts == []
+
+
+@pytest.mark.parametrize("size", [(800, 600), (1200, 800), (1600, 1000)])
+def test_game_screen_rack_hit_testing_slots_gaps_and_empty_slots(size):
+    tiles = [
+        Tile(Color.YELLOW, Shape.FEATHER),
+        Tile(Color.NAVY, Shape.TURTLE),
+    ]
+    game = make_placement_game(rack_tiles=tiles)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game, size)
+    slots = rack_slots(layout, theme.gap)
+
+    for index in range(2):
+        click(screen, slots[index].center)
+        assert screen.selected_index == index
+        assert screen.dragging is True
+        release(screen, slots[index].center)
+        assert screen.selected_index == index
+        assert screen.dragging is False
+
+    click_slot(screen, slots[0])
+    for index in range(4):
+        gap_point = (
+            (slots[index].right + slots[index + 1].left) // 2,
+            slots[index].centery,
+        )
+        assert not any(rect.collidepoint(gap_point) for rect in slots)
+        click(screen, gap_point)
+        assert screen.selected_index == 0
+        assert screen.dragging is False
+    for slot in slots[2:]:
+        click(screen, slot.center)
+        assert screen.selected_index == 0
+        assert screen.dragging is False
+
+    click(screen, slots[0].center)
+    release(screen, slots[0].center)
+    assert screen.selected_index is None
+    click(screen, slots[3].center)
+    assert screen.selected_index is None
+    assert screen.dragging is False
+
+
+def test_game_screen_hit_testing_follows_resize_through_app_step():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(rack_tiles=[tile])
+    app = App(game_factory=lambda _names, _index, _seed: game)
+    app.manager.switch_to(ScreenId.GAME, game)
+    screen = app.manager.current_screen
+
+    assert app.step(events=[]) is True
+    resize = pygame.event.Event(
+        pygame.VIDEORESIZE,
+        {"size": (1600, 1000), "w": 1600, "h": 1000},
+    )
+    assert app.step(events=[resize]) is True
+
+    layout = compute_layout((1600, 1000))
+    slot = rack_slots(layout, app.theme.gap)[0]
+    cell = cell_rect(layout, 4, 4)
+    click(screen, slot.center)
+    release(screen, slot.center)
+    assert screen.selected_index == 0
+    click(screen, cell.center)
+    assert game.board.tile_at((4, 4)) == tile
+
+
+@pytest.mark.parametrize("mode", ["click", "drag"])
+@pytest.mark.parametrize("cancel_key", ["escape", "right"])
+def test_game_screen_cancel_then_release_on_board_cell_places_nothing(mode, cancel_key):
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(rack_tiles=[tile])
+    place_calls = spy_place_tile(game)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    cell = cell_rect(layout, 4, 4)
+    before = snapshot_game(game)
+
+    if mode == "click":
+        click_slot(screen, slot)
+    else:
+        click(screen, slot.center)
+        assert screen.dragging is True
+    if cancel_key == "escape":
+        screen.handle_event(keydown(pygame.K_ESCAPE))
+    else:
+        click(screen, slot.center, button=3)
+
+    assert screen.selected_index is None
+    assert screen.dragging is False
+    release(screen, cell.center)
+
+    assert place_calls == []
+    assert snapshot_game(game) == before
+    assert screen.selected_index is None
+
+
+def test_game_screen_return_space_other_keys_and_buttons_do_nothing():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(rack_tiles=[tile])
+    place_calls = spy_place_tile(game)
+    screen, theme, _assets, switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    before = snapshot_game(game)
+
+    screen.handle_event(keydown(pygame.K_RETURN))
+    screen.handle_event(keydown(pygame.K_SPACE))
+    screen.handle_event(keydown(pygame.K_a))
+    click(screen, slot.center, button=2)
+    release(screen, slot.center, button=2)
+    click(screen, slot.center, button=4)
+    release(screen, slot.center, button=4)
+
+    assert screen.selected_index is None
+    assert screen.dragging is False
+    assert place_calls == []
+    assert snapshot_game(game) == before
+    assert switches == []
+
+
+def test_game_screen_color_tile_with_no_legal_square_selects_silently():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(rack_tiles=[tile], board=blocked_board())
+    screen, theme, _assets, _switches = make_render_screen()
+    surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+
+    click(screen, slot.center)
+    release(screen, slot.center)
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    assert screen.selected_index == 0
+    assert screen.dragging is False
+    assert_status_text(surface, theme, layout, "Alice's turn")
+
+
+def test_game_screen_illegal_click_keeps_selection_and_unchanged_state():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(rack_tiles=[tile], board=blocked_board())
+    place_calls = spy_place_tile(game)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    illegal_cell = cell_rect(layout, 0, 0)
+    click_slot(screen, slot)
+    before = snapshot_game(game)
+
+    click(screen, illegal_cell.center)
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    assert screen.selected_index == 0
+    assert screen.dragging is False
+    assert place_calls == []
+    assert snapshot_game(game) == before
+    assert_status_text(surface, theme, layout, "Illegal placement.")
+
+
+def test_game_screen_illegal_drop_keeps_selection_ends_drag_and_unchanged_state():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(rack_tiles=[tile], board=blocked_board())
+    place_calls = spy_place_tile(game)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    illegal_cell = cell_rect(layout, 0, 0)
+    before = snapshot_game(game)
+
+    click(screen, slot.center)
+    motion(screen, illegal_cell.center)
+    release(screen, illegal_cell.center)
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    assert screen.selected_index == 0
+    assert screen.dragging is False
+    assert place_calls == []
+    assert snapshot_game(game) == before
+    assert_status_text(surface, theme, layout, "Illegal placement.")
+
+
+def test_game_screen_wind_press_shows_feedback_change_no_selection_and_no_state():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(rack_tiles=[tile, WIND_TILE])
+    place_calls = spy_place_tile(game)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slots = rack_slots(layout, theme.gap)
+    before = snapshot_game(game)
+
+    click(screen, slots[1].center)
+    assert screen.selected_index is None
+    assert screen.dragging is False
+    click(screen, cell_rect(layout, 4, 4).center)
+    assert screen.selected_index is None
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    assert place_calls == []
+    assert snapshot_game(game) == before
+    assert_status_text(surface, theme, layout, "Wind tiles cannot be placed.")
+
+
+def test_game_screen_wind_press_keeps_existing_color_selection():
+    tiles = [
+        Tile(Color.YELLOW, Shape.FEATHER),
+        WIND_TILE,
+    ]
+    game = make_placement_game(rack_tiles=tiles)
+    place_calls = spy_place_tile(game)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slots = rack_slots(layout, theme.gap)
+    click_slot(screen, slots[0])
+    before = snapshot_game(game)
+
+    click(screen, slots[1].center)
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    assert screen.selected_index == 0
+    assert screen.dragging is False
+    assert place_calls == []
+    assert snapshot_game(game) == before
+    assert_status_text(surface, theme, layout, "Wind tiles cannot be placed.")
+
+
+def test_game_screen_board_press_with_nothing_selected_is_silent():
+    game = make_placement_game()
+    place_calls = spy_place_tile(game)
+    screen, theme, _assets, _switches = make_render_screen()
+    surface, layout = enter_and_draw(screen, game)
+    before = snapshot_game(game)
+
+    click(screen, cell_rect(layout, 4, 4).center)
+    screen.draw(surface, layout)
+
+    assert screen.selected_index is None
+    assert screen.dragging is False
+    assert place_calls == []
+    assert snapshot_game(game) == before
+    assert_status_text(surface, theme, layout, "Alice's turn")
+
+
+def test_game_screen_paid_move_on_board_legal_cell_shows_payment_feedback():
+    first = Tile(Color.YELLOW, Shape.FEATHER)
+    second = Tile(Color.YELLOW, Shape.TURTLE)
+    game = make_placement_game(
+        rack_tiles=[first, second],
+        pool_tiles=[Tile(Color.RED, Shape.FLOWER)],
+    )
+    game.place_tile(0, (4, 4))
+    assert game.board.can_place(second, (4, 5))
+    assert game.is_next_move_free is False
+    place_calls = spy_place_tile(game)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    click_slot(screen, slot)
+    before = snapshot_game(game)
+
+    click(screen, cell_rect(layout, 4, 5).center)
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    assert screen.selected_index == 0
+    assert screen.dragging is False
+    assert place_calls == []
+    assert snapshot_game(game) == before
+    assert_status_text(surface, theme, layout, "Extra move requires payment.")
+
+
+class RaisingPlacementGame:
+    def __init__(self, rack, message):
+        self.board = Board()
+        self.current_player = make_player("Alice", rack=rack)
+        self.players = [self.current_player, make_player("Bob")]
+        self.game_over = False
+        self.outcome = None
+        self.is_next_move_free = True
+        self.message = message
+        self.calls = []
+
+    def place_tile(self, index, pos, payment=None):
+        self.calls.append((index, pos, payment))
+        raise ValueError(self.message)
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"), [("boom", "boom"), ("", "Illegal placement.")]
+)
+def test_game_screen_place_tile_value_error_shows_message_keeps_selection_and_ends_drag(
+    message, expected
+):
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = RaisingPlacementGame([tile], message)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    cell = cell_rect(layout, 4, 4)
+
+    click(screen, slot.center)
+    motion(screen, cell.center)
+    release(screen, cell.center)
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    assert screen.selected_index == 0
+    assert screen.dragging is False
+    assert game.calls == [(0, (4, 4), None)]
+    assert_status_text(surface, theme, layout, expected)
+
+
+def test_game_screen_feedback_expires_after_two_seconds():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(rack_tiles=[tile], board=blocked_board())
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    click_slot(screen, slot)
+    click(screen, cell_rect(layout, 0, 0).center)
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_status_text(surface, theme, layout, "Illegal placement.")
+
+    screen.update(1.0)
+    screen.draw(surface, layout)
+    assert_status_text(surface, theme, layout, "Illegal placement.")
+
+    screen.update(1.0)
+    screen.draw(surface, layout)
+    assert_status_text(surface, theme, layout, "Alice's turn")
+
+
+def test_game_screen_new_rejection_resets_feedback_timer():
+    tiles = [
+        Tile(Color.YELLOW, Shape.FEATHER),
+        WIND_TILE,
+    ]
+    game = make_placement_game(rack_tiles=tiles, board=blocked_board())
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slots = rack_slots(layout, theme.gap)
+    click_slot(screen, slots[0])
+    click(screen, slots[1].center)
+    screen.update(1.5)
+    click(screen, cell_rect(layout, 0, 0).center)
+    screen.update(1.0)
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_status_text(surface, theme, layout, "Illegal placement.")
+
+    screen.update(1.0)
+    screen.draw(surface, layout)
+    assert_status_text(surface, theme, layout, "Alice's turn")
+
+
+def test_game_screen_successful_placement_clears_feedback():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(rack_tiles=[tile])
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    click_slot(screen, slot)
+    click(screen, cell_rect(layout, 0, 0).center)
+    assert screen.selected_index == 0
+
+    click(screen, cell_rect(layout, 4, 4).center)
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    assert game.board.tile_at((4, 4)) == tile
+    assert screen.selected_index is None
+    assert_status_text(surface, theme, layout, "Alice's turn")
+
+
+def test_game_screen_cancel_clears_feedback():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(rack_tiles=[tile], board=blocked_board())
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    click_slot(screen, slot)
+    click(screen, cell_rect(layout, 0, 0).center)
+
+    screen.handle_event(keydown(pygame.K_ESCAPE))
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    assert screen.selected_index is None
+    assert_status_text(surface, theme, layout, "Alice's turn")
+
+
+def test_game_screen_deselect_clears_feedback():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(rack_tiles=[tile], board=blocked_board())
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    click_slot(screen, slot)
+    click(screen, cell_rect(layout, 0, 0).center)
+
+    click(screen, slot.center)
+    release(screen, slot.center)
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    assert screen.selected_index is None
+    assert_status_text(surface, theme, layout, "Alice's turn")
+
+
+def test_game_screen_selection_switch_clears_feedback():
+    tiles = [
+        Tile(Color.YELLOW, Shape.FEATHER),
+        Tile(Color.NAVY, Shape.TURTLE),
+    ]
+    game = make_placement_game(rack_tiles=tiles, board=blocked_board())
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slots = rack_slots(layout, theme.gap)
+    click_slot(screen, slots[0])
+    click(screen, cell_rect(layout, 0, 0).center)
+
+    click(screen, slots[1].center)
+    release(screen, slots[1].center)
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    assert screen.selected_index == 1
+    assert_status_text(surface, theme, layout, "Alice's turn")
+
+
+def test_game_screen_no_game_ignores_mouse_motion_press_release_and_escape():
+    screen, theme, _assets, switches = make_render_screen()
+    screen.enter(None)
+    surface, layout = draw_screen(screen)
+    slot = rack_slots(layout, theme.gap)[0]
+    cell = cell_rect(layout, 4, 4)
+
+    click(screen, slot.center)
+    motion(screen, cell.center)
+    release(screen, cell.center)
+    click(screen, cell.center)
+    screen.handle_event(keydown(pygame.K_ESCAPE))
+    screen.draw(surface, layout)
+
+    assert screen.selected_index is None
+    assert screen.dragging is False
+    assert switches == []
+    assert_status_text(surface, theme, layout, "")
+
+
+def test_game_screen_game_over_ignores_mouse_motion_press_release_and_escape():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(rack_tiles=[tile])
+    game._outcome = Outcome(game.players[0], EndReason.IMMEDIATE_WIN)
+    place_calls = spy_place_tile(game)
+    screen, theme, _assets, switches = make_render_screen()
+    surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    cell = cell_rect(layout, 4, 4)
+    before = snapshot_game(game)
+
+    click(screen, slot.center)
+    motion(screen, cell.center)
+    release(screen, cell.center)
+    click(screen, cell.center)
+    screen.handle_event(keydown(pygame.K_RETURN))
+    screen.handle_event(keydown(pygame.K_SPACE))
+    screen.handle_event(keydown(pygame.K_ESCAPE))
+    screen.draw(surface, layout)
+
+    assert screen.selected_index is None
+    assert screen.dragging is False
+    assert place_calls == []
+    assert snapshot_game(game) == before
+    assert switches == []
+    assert_status_text(surface, theme, layout, "Alice wins")
+
+
+@pytest.mark.parametrize("size", [(800, 600), (1200, 800), (1600, 1000)])
+def test_game_screen_opening_board_highlights_only_moon_square(size):
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(rack_tiles=[tile])
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game, size)
+    slot = rack_slots(layout, theme.gap)[0]
+    click_slot(screen, slot)
+    surface = pygame.Surface(size)
+    screen.draw(surface, layout)
+
+    for row in range(9):
+        for col in range(9):
+            rect = cell_rect(layout, row, col)
+            highlighted = surface.get_at(rect.topleft)[:3] == theme.accent
+            assert highlighted is ((row, col) == (4, 4))
+
+
+def test_game_screen_legal_highlights_match_board_can_place_and_exclude_occupied():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    board = Board()
+    board.seed((4, 4), Tile(Color.YELLOW, Shape.TURTLE))
+    board.seed((4, 5), Tile(Color.RED, Shape.FLOWER))
+    board.seed((0, 0), Tile(Color.NAVY, Shape.TURTLE))
+    game = make_placement_game(rack_tiles=[tile], board=board)
+    expected = {
+        (row, col)
+        for row in range(9)
+        for col in range(9)
+        if board.tile_at((row, col)) is None and board.can_place(tile, (row, col))
+    }
+    assert expected
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    click_slot(screen, slot)
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    for row in range(9):
+        for col in range(9):
+            pos = (row, col)
+            rect = cell_rect(layout, row, col)
+            if pos in expected:
+                assert surface.get_at(rect.topleft)[:3] == theme.accent
+                for dx in range(3):
+                    for dy in range(3):
+                        assert (
+                            surface.get_at((rect.x + dx, rect.y + dy))[:3]
+                            == theme.accent
+                        )
+            else:
+                assert surface.get_at(rect.topleft)[:3] != theme.accent
+            if board.tile_at(pos) is not None:
+                assert pos not in expected
+                assert surface.get_at(rect.topleft)[:3] != theme.accent
+
+
+def test_game_screen_selected_rack_slot_outline_width_four():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(rack_tiles=[tile])
+    screen, theme, _assets, _switches = make_render_screen()
+    unselected_surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+
+    click_slot(screen, slot)
+    selected_surface = pygame.Surface(layout.window_size)
+    screen.draw(selected_surface, layout)
+
+    for dx in range(4):
+        for dy in range(4):
+            assert (
+                selected_surface.get_at((slot.x + dx, slot.y + dy))[:3]
+                == theme.accent
+            )
+    assert (
+        selected_surface.get_at((slot.x + 4, slot.y + 4))
+        == unselected_surface.get_at((slot.x + 4, slot.y + 4))
+    )
+
+
+def test_game_screen_blocked_color_tile_selects_with_zero_highlights():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(rack_tiles=[tile], board=blocked_board())
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+
+    click_slot(screen, slot)
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    assert screen.selected_index == 0
+    for row in range(9):
+        for col in range(9):
+            rect = cell_rect(layout, row, col)
+            assert surface.get_at(rect.topleft)[:3] != theme.accent
+
+
+@pytest.mark.parametrize("mode", ["drag", "click"])
+@pytest.mark.parametrize("size", [(800, 600), (1200, 800), (1600, 1000)])
+def test_game_screen_hover_preview_on_legal_cell_in_drag_and_click_modes(mode, size):
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(rack_tiles=[tile])
+    screen, theme, assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game, size)
+    slot = rack_slots(layout, theme.gap)[0]
+    cell = cell_rect(layout, 4, 4)
+
+    if mode == "drag":
+        click(screen, slot.center)
+        assert screen.dragging is True
+    else:
+        click_slot(screen, slot)
+        assert screen.dragging is False
+    motion(screen, cell.center)
+    surface = pygame.Surface(size)
+    screen.draw(surface, layout)
+
+    assert surface.get_at(cell.center)[:3] == scaled_center(
+        assets.tile(tile), cell, theme.background
+    )
+    assert surface.get_at(cell.topleft)[:3] == theme.accent
+    assert surface.get_at(slot.center)[:3] == scaled_center(
+        assets.tile(tile), slot, theme.background
+    )
+
+
+@pytest.mark.parametrize("mode", ["drag", "click"])
+def test_game_screen_hover_illegal_cell_draws_no_preview(mode):
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(rack_tiles=[tile])
+    screen, theme, assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    illegal_cell = cell_rect(layout, 0, 0)
+
+    if mode == "drag":
+        click(screen, slot.center)
+    else:
+        click_slot(screen, slot)
+    motion(screen, illegal_cell.center)
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    assert surface.get_at(illegal_cell.center)[:3] == scaled_center(
+        assets.sun_square(), illegal_cell, theme.background
+    )
+    assert surface.get_at(illegal_cell.center)[:3] != scaled_center(
+        assets.tile(tile), illegal_cell, theme.background
+    )
+
+
+@pytest.mark.parametrize("mode", ["drag", "click"])
+def test_game_screen_hover_occupied_cell_draws_no_preview(mode):
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    occupied = Tile(Color.NAVY, Shape.TURTLE)
+    board = Board()
+    board.seed((0, 0), occupied)
+    game = make_placement_game(rack_tiles=[tile], board=board)
+    screen, theme, assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    cell = cell_rect(layout, 0, 0)
+
+    if mode == "drag":
+        click(screen, slot.center)
+    else:
+        click_slot(screen, slot)
+    motion(screen, cell.center)
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    assert surface.get_at(cell.center)[:3] == scaled_center(
+        assets.tile(occupied), cell, theme.background
+    )
+    assert surface.get_at(cell.center)[:3] != scaled_center(
+        assets.tile(tile), cell, theme.background
+    )
+
+
+def test_game_screen_hover_off_board_draws_no_preview():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(rack_tiles=[tile])
+    screen, theme, assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    legal_cell = cell_rect(layout, 4, 4)
+
+    click_slot(screen, slot)
+    motion(screen, layout.panel_rect.center)
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    assert surface.get_at(legal_cell.center)[:3] == scaled_center(
+        assets.moon_square(), legal_cell, theme.background
+    )
+    assert surface.get_at(legal_cell.topleft)[:3] == theme.accent
+
+
+def test_game_screen_enter_resets_input_state_and_keeps_cached_layout():
+    tiles = [
+        Tile(Color.YELLOW, Shape.FEATHER),
+        WIND_TILE,
+    ]
+    game = make_placement_game(rack_tiles=tiles, board=blocked_board())
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game, (800, 600))
+    slots = rack_slots(layout, theme.gap)
+    click_slot(screen, slots[0])
+    click(screen, cell_rect(layout, 0, 0).center)
+    assert screen.selected_index == 0
+
+    screen.enter(game)
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    assert screen.selected_index is None
+    assert screen.dragging is False
+    assert_status_text(surface, theme, layout, "Alice's turn")
+    click(screen, slots[0].center)
+    assert screen.selected_index == 0
+
+
+def test_game_screen_left_press_during_drag_and_outside_keeps_state():
+    tiles = [
+        Tile(Color.YELLOW, Shape.FEATHER),
+        Tile(Color.NAVY, Shape.TURTLE),
+    ]
+    game = make_placement_game(rack_tiles=tiles)
+    place_calls = spy_place_tile(game)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slots = rack_slots(layout, theme.gap)
+    cell = cell_rect(layout, 4, 4)
+    before = snapshot_game(game)
+
+    click(screen, slots[0].center)
+    click(screen, slots[1].center)
+    click(screen, cell.center)
+    click(screen, layout.panel_rect.center)
+    assert screen.selected_index == 0
+    assert screen.dragging is True
+    release(screen, slots[0].center)
+    assert screen.selected_index == 0
+    assert screen.dragging is False
+    release(screen, cell.center)
+
+    assert place_calls == []
+    assert snapshot_game(game) == before
+    assert screen.selected_index == 0
