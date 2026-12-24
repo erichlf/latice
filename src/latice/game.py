@@ -52,6 +52,7 @@ class Game:
         self._players = list(players)
         self._current_index = first_player_index
         self._turn_placements = 0
+        self._free_moves = 0
         self._outcome: Outcome | None = None
 
     @property
@@ -82,6 +83,12 @@ class Game:
     def is_opening_move(self) -> bool:
         return len(self._board.empty_squares()) == BOARD_SIZE * BOARD_SIZE
 
+    @property
+    def is_next_move_free(self) -> bool:
+        return self._outcome is None and (
+            self._turn_placements == 0 or self._free_moves > 0
+        )
+
     def place_tile(
         self, index: int, pos: tuple[int, int], payment: Payment | None = None
     ) -> Award:
@@ -98,20 +105,7 @@ class Game:
             raise TypeError("payment must be a Payment or None")
         if not can_place:
             raise ValueError("illegal placement")
-        sunstone_cost = halfstone_cost = 0
-        if self._turn_placements >= 1:
-            if payment is None:
-                raise ValueError("extra placement requires payment")
-            if payment is Payment.SUNSTONE:
-                if player.sunstones < 1:
-                    raise ValueError("insufficient sunstones")
-                sunstone_cost = 1
-            else:
-                if player.halfstones < 2:
-                    raise ValueError("insufficient halfstones")
-                halfstone_cost = 2
-        player.sunstones -= sunstone_cost
-        player.halfstones -= halfstone_cost
+        self._charge_move(payment)
         player.rack.pop(index)
         self._board.place(tile, pos)
         award = score_placement(self._board, pos)
@@ -121,6 +115,45 @@ class Game:
         if not player.pool and not player.rack:
             self._outcome = Outcome(player, EndReason.IMMEDIATE_WIN)
         return award
+
+    def _charge_move(self, payment: Payment | None) -> None:
+        if self._turn_placements == 0:
+            return
+        if self._free_moves > 0:
+            self._free_moves -= 1
+            return
+        player = self.current_player
+        if payment is None:
+            raise ValueError("extra placement requires payment")
+        if payment is Payment.SUNSTONE:
+            if player.sunstones < 1:
+                raise ValueError("insufficient sunstones")
+            player.sunstones -= 1
+        else:
+            if player.halfstones < 2:
+                raise ValueError("insufficient halfstones")
+            player.halfstones -= 2
+
+    def grant_free_move(self) -> None:
+        if self._outcome is not None:
+            raise ValueError("game is over")
+        self._free_moves += 1
+
+    def available_payments(self) -> tuple[Payment, ...]:
+        if self._outcome is not None or self.is_next_move_free:
+            return ()
+        player = self.current_player
+        payments = []
+        if player.sunstones >= 1:
+            payments.append(Payment.SUNSTONE)
+        if player.halfstones >= 2:
+            payments.append(Payment.HALFSTONES)
+        return tuple(payments)
+
+    def can_pay(self, payment: Payment) -> bool:
+        if not isinstance(payment, Payment):
+            raise TypeError("payment must be a Payment")
+        return payment in self.available_payments()
 
     def has_legal_action(self, player: Player) -> bool:
         if not isinstance(player, Player):
@@ -140,7 +173,10 @@ class Game:
     def end_turn(self) -> None:
         if self._outcome is not None:
             raise ValueError("game is over")
+        for member in self._players:
+            member.sunstones = min(member.sunstones, 3)
         self._turn_placements = 0
+        self._free_moves = 0
         player = self.current_player
         while len(player.rack) < 5 and player.pool:
             player.rack.append(player.pool.pop())

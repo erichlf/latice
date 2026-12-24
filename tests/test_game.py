@@ -632,6 +632,331 @@ def test_forced_pass_runs_after_refill():
     assert game.current_player is alice
 
 
+def test_grant_free_move_stacks_and_extra_placements_consume_grants():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice",
+        pool=[WIND_TILE],
+        rack=[NAVY_BIRD] * 5,
+        sunstones=2,
+        halfstones=2,
+    )
+    game = Game(board, [alice, Player("Bob")], 0)
+    assert game.place_tile(0, (4, 5)) == Award(0, 0)
+    assert game.grant_free_move() is None
+    assert game.grant_free_move() is None
+    assert game.place_tile(0, (4, 6), payment=Payment.SUNSTONE) == Award(0, 0)
+    assert game.place_tile(0, (4, 7), payment=Payment.HALFSTONES) == Award(0, 0)
+    assert game.current_player.sunstones == 2
+    assert game.current_player.halfstones == 2
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.place_tile(0, (3, 7))
+    assert snapshot(game) == before
+    assert game.place_tile(0, (3, 7), payment=Payment.SUNSTONE) == Award(0, 0)
+    assert game.current_player.sunstones == 1
+
+
+def test_grants_before_first_placement_stack_and_failures_preserve_them():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice",
+        pool=[WIND_TILE],
+        rack=[NAVY_BIRD] * 4,
+        sunstones=1,
+        halfstones=2,
+    )
+    game = Game(board, [alice, Player("Bob")], 0)
+    assert game.grant_free_move() is None
+    assert game.grant_free_move() is None
+    assert game.place_tile(0, (4, 5), payment=Payment.SUNSTONE) == Award(0, 0)
+    assert alice.sunstones == 1
+    before = snapshot(game)
+    with pytest.raises(TypeError):
+        game.place_tile(0, (4, 6), payment="sunstone")
+    assert snapshot(game) == before
+    with pytest.raises(ValueError):
+        game.place_tile(0, (6, 6))
+    assert snapshot(game) == before
+    assert game.place_tile(0, (4, 6), payment=Payment.SUNSTONE) == Award(0, 0)
+    assert game.place_tile(0, (4, 7), payment=Payment.HALFSTONES) == Award(0, 0)
+    assert alice.sunstones == 1
+    assert alice.halfstones == 2
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.place_tile(0, (3, 7))
+    assert snapshot(game) == before
+
+
+@pytest.mark.parametrize("action", ["end_turn", "pass_turn"])
+def test_turn_end_clears_unused_grants(action):
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", pool=[WIND_TILE], rack=[NAVY_BIRD] * 3)
+    bob = Player("Bob", pool=[WIND_TILE], rack=[NAVY_BIRD] * 2)
+    game = Game(board, [alice, bob], 0)
+    assert game.place_tile(0, (4, 5)) == Award(0, 0)
+    game.grant_free_move()
+    getattr(game, action)()
+    assert game.current_player is bob
+    assert game.place_tile(0, (4, 6)) == Award(0, 0)
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.place_tile(0, (4, 7))
+    assert snapshot(game) == before
+    game.end_turn()
+    assert game.current_player is alice
+    assert game.place_tile(0, (4, 7)) == Award(0, 0)
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.place_tile(0, (4, 8))
+    assert snapshot(game) == before
+
+
+def test_forced_pass_clears_unused_grants():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", rack=[NAVY_TURTLE])
+    bob = Player("Bob", rack=[NAVY_TURTLE, WIND_TILE])
+    game = Game(board, [alice, bob], 0)
+    game.grant_free_move()
+    game.end_turn()
+    assert game.outcome == Outcome(alice, EndReason.FORCED_PASS)
+    assert game._free_moves == 0
+
+
+def test_is_next_move_free_tracks_first_move_grants_and_game_over():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", pool=[WIND_TILE], rack=[NAVY_BIRD, NAVY_BIRD])
+    game = Game(board, [alice, Player("Bob")], 0)
+    assert game.is_next_move_free is True
+    assert game.place_tile(0, (4, 5)) == Award(0, 0)
+    assert game.is_next_move_free is False
+    game.grant_free_move()
+    assert game.is_next_move_free is True
+
+    forced_board = Board()
+    forced_board.seed((4, 4), RED_BIRD)
+    forced = Game(
+        forced_board,
+        [Player("Alice", rack=[NAVY_TURTLE]), Player("Bob", rack=[NAVY_TURTLE, WIND_TILE])],
+        0,
+    )
+    forced.end_turn()
+    assert forced.game_over is True
+    assert forced.is_next_move_free is False
+
+    winner = Player("Alice", pool=[], rack=[RED_BIRD])
+    won = Game(Board(), [winner, Player("Bob")], 0)
+    won.grant_free_move()
+    won.place_tile(0, (4, 4))
+    assert won.game_over is True
+    assert won.is_next_move_free is False
+
+
+@pytest.mark.parametrize(
+    ("sunstones", "halfstones", "expected"),
+    [
+        (2, 2, (Payment.SUNSTONE, Payment.HALFSTONES)),
+        (1, 0, (Payment.SUNSTONE,)),
+        (0, 2, (Payment.HALFSTONES,)),
+        (0, 1, ()),
+    ],
+)
+def test_available_payments_lists_affordable_payments_in_enum_order(
+    sunstones, halfstones, expected
+):
+    game = _extra_placement_game(sunstones=sunstones, halfstones=halfstones)
+    assert game.available_payments() == expected
+
+
+def test_available_payments_empty_when_next_move_is_free_or_game_over():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice", pool=[WIND_TILE], rack=[NAVY_BIRD, NAVY_BIRD], sunstones=2, halfstones=2
+    )
+    game = Game(board, [alice, Player("Bob")], 0)
+    assert game.available_payments() == ()
+    game.place_tile(0, (4, 5))
+    game.grant_free_move()
+    assert game.available_payments() == ()
+
+    winner = Player("Alice", pool=[], rack=[RED_BIRD], sunstones=5, halfstones=5)
+    won = Game(Board(), [winner, Player("Bob")], 0)
+    won.place_tile(0, (4, 4))
+    assert won.game_over is True
+    assert won.available_payments() == ()
+
+
+@pytest.mark.parametrize(
+    ("sunstones", "halfstones", "sunstone_ok", "halfstones_ok"),
+    [
+        (1, 2, True, True),
+        (1, 1, True, False),
+        (0, 2, False, True),
+        (0, 1, False, False),
+    ],
+)
+def test_can_pay_reports_affordable_payments_for_extra_placement(
+    sunstones, halfstones, sunstone_ok, halfstones_ok
+):
+    game = _extra_placement_game(sunstones=sunstones, halfstones=halfstones)
+    assert game.can_pay(Payment.SUNSTONE) is sunstone_ok
+    assert game.can_pay(Payment.HALFSTONES) is halfstones_ok
+
+
+def test_can_pay_is_false_when_next_move_is_free_or_game_over():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice", pool=[WIND_TILE], rack=[NAVY_BIRD, NAVY_BIRD], sunstones=2, halfstones=2
+    )
+    game = Game(board, [alice, Player("Bob")], 0)
+    assert game.can_pay(Payment.SUNSTONE) is False
+    assert game.can_pay(Payment.HALFSTONES) is False
+    assert game.place_tile(0, (4, 5)) == Award(0, 0)
+    game.grant_free_move()
+    assert game.can_pay(Payment.SUNSTONE) is False
+    assert game.can_pay(Payment.HALFSTONES) is False
+
+    winner = Player("Alice", pool=[], rack=[RED_BIRD], sunstones=5, halfstones=5)
+    won = Game(Board(), [winner, Player("Bob")], 0)
+    won.place_tile(0, (4, 4))
+    assert won.game_over is True
+    assert won.can_pay(Payment.SUNSTONE) is False
+    assert won.can_pay(Payment.HALFSTONES) is False
+
+
+@pytest.mark.parametrize("payment", ["sunstone", 1, None, object()])
+def test_can_pay_rejects_non_payment_before_and_after_game_over(payment):
+    running = Game(
+        Board(),
+        [Player("Alice", rack=[RED_BIRD], sunstones=2, halfstones=2), Player("Bob")],
+        0,
+    )
+    with pytest.raises(TypeError):
+        running.can_pay(payment)
+    winner = Player("Alice", pool=[], rack=[RED_BIRD], sunstones=2, halfstones=2)
+    over = Game(Board(), [winner, Player("Bob")], 0)
+    over.place_tile(0, (4, 4))
+    assert over.game_over is True
+    with pytest.raises(TypeError):
+        over.can_pay(payment)
+
+
+def test_grant_free_move_raises_after_game_over():
+    alice = Player("Alice", pool=[], rack=[RED_BIRD])
+    game = Game(Board(), [alice, Player("Bob")], 0)
+    game.place_tile(0, (4, 4))
+    with pytest.raises(ValueError):
+        game.grant_free_move()
+
+
+def test_other_players_sunstones_above_three_wait_until_turn_end():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", pool=[WIND_TILE], rack=[NAVY_BIRD], sunstones=5)
+    bob = Player(
+        "Bob", pool=[WIND_TILE], rack=[NAVY_BIRD, NAVY_BIRD], sunstones=4
+    )
+    game = Game(board, [alice, bob], 1)
+    assert game.current_player is bob
+    assert game.place_tile(0, (4, 5)) == Award(0, 0)
+    assert alice.sunstones == 5
+    assert bob.sunstones == 4
+    game.end_turn()
+    assert alice.sunstones == 3
+    assert bob.sunstones == 3
+
+
+@pytest.mark.parametrize("action", ["end_turn", "pass_turn"])
+def test_turn_end_clamps_every_players_sunstones_and_keeps_halfstones(action):
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice",
+        pool=[WIND_TILE],
+        rack=[NAVY_BIRD],
+        sunstones=5,
+        halfstones=4,
+    )
+    bob = Player(
+        "Bob",
+        pool=[WIND_TILE],
+        rack=[NAVY_BIRD],
+        sunstones=7,
+        halfstones=6,
+    )
+    game = Game(board, [alice, bob], 0)
+    assert getattr(game, action)() is None
+    assert alice.sunstones == 3
+    assert bob.sunstones == 3
+    assert alice.halfstones == 4
+    assert bob.halfstones == 6
+    assert game.current_player is bob
+
+
+def test_forced_pass_clamps_sunstones_and_keeps_halfstones():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice", rack=[NAVY_TURTLE], sunstones=5, halfstones=4
+    )
+    bob = Player(
+        "Bob", rack=[NAVY_TURTLE, WIND_TILE], sunstones=6, halfstones=5
+    )
+    game = Game(board, [alice, bob], 0)
+    game.end_turn()
+    assert game.outcome == Outcome(alice, EndReason.FORCED_PASS)
+    assert alice.sunstones == 3
+    assert bob.sunstones == 3
+    assert alice.halfstones == 4
+    assert bob.halfstones == 5
+
+
+def test_mid_turn_sunstones_above_three_can_be_spent_before_clamp():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice",
+        pool=[WIND_TILE],
+        rack=[NAVY_BIRD] * 5,
+        sunstones=5,
+    )
+    game = Game(board, [alice, Player("Bob")], 0)
+    assert game.place_tile(0, (4, 5)) == Award(0, 0)
+    for pos in [(4, 6), (4, 7), (3, 7), (2, 7)]:
+        assert game.place_tile(0, pos, payment=Payment.SUNSTONE) == Award(0, 0)
+    assert alice.sunstones == 1
+    game.end_turn()
+    assert alice.sunstones == 1
+
+
+def test_immediate_win_leaves_sunstones_unclamped_and_blocks_end_turn():
+    board = Board()
+    board.seed((0, 1), RED_BIRD)
+    board.seed((1, 0), RED_TURTLE)
+    alice = Player(
+        "Alice", pool=[], rack=[RED_BIRD], sunstones=5, halfstones=4
+    )
+    game = Game(board, [alice, Player("Bob")], 0)
+    assert game.place_tile(0, (1, 1)) == Award(1, 1)
+    assert game.outcome == Outcome(alice, EndReason.IMMEDIATE_WIN)
+    assert alice.sunstones == 6
+    assert alice.halfstones == 5
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.end_turn()
+    with pytest.raises(ValueError):
+        game.pass_turn()
+    assert snapshot(game) == before
+    assert alice.sunstones == 6
+
+
 def test_actions_raise_after_game_over_but_reads_and_legal_action_still_work():
     alice = Player("Alice", pool=[], rack=[RED_BIRD])
     bob = Player("Bob", pool=[WIND_TILE], rack=[NAVY_TURTLE])
