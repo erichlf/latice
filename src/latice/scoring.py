@@ -2,8 +2,8 @@ from dataclasses import dataclass
 
 from latice.board import Board
 
-NEIGHBOR_OFFSETS = ((-1, 0), (1, 0), (0, -1), (0, 1))
-BASE_AWARDS = {
+_NEIGHBOR_OFFSETS = ((-1, 0), (1, 0), (0, -1), (0, 1))
+_BASE_AWARDS = {
     0: (0, 0),
     1: (0, 0),
     2: (0, 1),
@@ -34,7 +34,7 @@ def score_placement(board: Board, pos: tuple[int, int]) -> Award:
     if tile.is_wind:
         raise ValueError("cannot score a wind tile")
     matches = 0
-    for dr, dc in NEIGHBOR_OFFSETS:
+    for dr, dc in _NEIGHBOR_OFFSETS:
         neighbor_pos = (pos[0] + dr, pos[1] + dc)
         if not board.in_bounds(neighbor_pos):
             continue
@@ -44,7 +44,7 @@ def score_placement(board: Board, pos: tuple[int, int]) -> Award:
         if not tile.matches(neighbor):
             raise ValueError("neighbor does not match placed tile")
         matches += 1
-    sunstones, halfstones = BASE_AWARDS[matches]
+    sunstones, halfstones = _BASE_AWARDS[matches]
     if board.is_sun_square(pos):
         sunstones += 1
     return Award(sunstones, halfstones)
