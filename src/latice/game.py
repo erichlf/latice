@@ -1,0 +1,159 @@
+from dataclasses import dataclass
+from enum import Enum, auto
+
+from latice.board import BOARD_SIZE, Board
+from latice.player import Player
+from latice.scoring import Award, score_placement
+
+
+class EndReason(Enum):
+    IMMEDIATE_WIN = auto()
+    FORCED_PASS = auto()
+
+
+class Payment(Enum):
+    SUNSTONE = auto()
+    HALFSTONES = auto()
+
+
+@dataclass(frozen=True)
+class Outcome:
+    winner: Player | None
+    reason: EndReason
+
+    def __post_init__(self) -> None:
+        if self.winner is not None and not isinstance(self.winner, Player):
+            raise TypeError("winner must be a Player or None")
+        if not isinstance(self.reason, EndReason):
+            raise TypeError("reason must be an EndReason")
+        if self.reason is EndReason.IMMEDIATE_WIN and self.winner is None:
+            raise ValueError("immediate win requires a winner")
+
+
+class Game:
+    def __init__(self, board: Board, players: list[Player], first_player_index: int) -> None:
+        if not isinstance(board, Board):
+            raise TypeError("board must be a Board")
+        if not isinstance(players, list):
+            raise TypeError("players must be a list")
+        if len(players) not in (2, 3, 4):
+            raise ValueError("player count must be 2, 3, or 4")
+        for player in players:
+            if not isinstance(player, Player):
+                raise TypeError("players must contain only Player objects")
+        for i, player in enumerate(players):
+            if any(player is other for other in players[i + 1 :]):
+                raise ValueError("players must be distinct objects")
+        if isinstance(first_player_index, bool) or not isinstance(first_player_index, int):
+            raise TypeError("first_player_index must be an int")
+        if not 0 <= first_player_index < len(players):
+            raise ValueError("first_player_index out of range")
+        self._board = board
+        self._players = list(players)
+        self._current_index = first_player_index
+        self._turn_placements = 0
+        self._outcome: Outcome | None = None
+
+    @property
+    def board(self) -> Board:
+        return self._board
+
+    @property
+    def players(self) -> list[Player]:
+        return list(self._players)
+
+    @property
+    def current_player(self) -> Player:
+        return self._players[self._current_index]
+
+    @property
+    def current_player_index(self) -> int:
+        return self._current_index
+
+    @property
+    def outcome(self) -> Outcome | None:
+        return self._outcome
+
+    @property
+    def game_over(self) -> bool:
+        return self._outcome is not None
+
+    @property
+    def is_opening_move(self) -> bool:
+        return len(self._board.empty_squares()) == BOARD_SIZE * BOARD_SIZE
+
+    def place_tile(
+        self, index: int, pos: tuple[int, int], payment: Payment | None = None
+    ) -> Award:
+        if self._outcome is not None:
+            raise ValueError("game is over")
+        if isinstance(index, bool) or not isinstance(index, int):
+            raise TypeError("index must be an int")
+        player = self.current_player
+        if not 0 <= index < len(player.rack):
+            raise ValueError("index out of range")
+        tile = player.rack[index]
+        can_place = self._board.can_place(tile, pos)
+        if payment is not None and not isinstance(payment, Payment):
+            raise TypeError("payment must be a Payment or None")
+        if not can_place:
+            raise ValueError("illegal placement")
+        sunstone_cost = halfstone_cost = 0
+        if self._turn_placements >= 1:
+            if payment is None:
+                raise ValueError("extra placement requires payment")
+            if payment is Payment.SUNSTONE:
+                if player.sunstones < 1:
+                    raise ValueError("insufficient sunstones")
+                sunstone_cost = 1
+            else:
+                if player.halfstones < 2:
+                    raise ValueError("insufficient halfstones")
+                halfstone_cost = 2
+        player.sunstones -= sunstone_cost
+        player.halfstones -= halfstone_cost
+        player.rack.pop(index)
+        self._board.place(tile, pos)
+        award = score_placement(self._board, pos)
+        player.sunstones += award.sunstones
+        player.halfstones += award.halfstones
+        self._turn_placements += 1
+        if not player.pool and not player.rack:
+            self._outcome = Outcome(player, EndReason.IMMEDIATE_WIN)
+        return award
+
+    def has_legal_action(self, player: Player) -> bool:
+        if not isinstance(player, Player):
+            raise TypeError("player must be a Player")
+        if not any(member is player for member in self._players):
+            raise ValueError("player is not in this game")
+        if player.pool:
+            return True
+        empty_squares = self._board.empty_squares()
+        for tile in player.rack:
+            if tile.is_wind:
+                continue
+            if any(self._board.can_place(tile, pos) for pos in empty_squares):
+                return True
+        return False
+
+    def end_turn(self) -> None:
+        if self._outcome is not None:
+            raise ValueError("game is over")
+        self._turn_placements = 0
+        player = self.current_player
+        while len(player.rack) < 5 and player.pool:
+            player.rack.append(player.pool.pop())
+        if all(not self.has_legal_action(member) for member in self._players):
+            counts = [member.remaining_tiles for member in self._players]
+            lowest = min(counts)
+            lowest_players = [
+                member for member, count in zip(self._players, counts) if count == lowest
+            ]
+            winner = lowest_players[0] if len(lowest_players) == 1 else None
+            self._outcome = Outcome(winner, EndReason.FORCED_PASS)
+            return
+        self._current_index = (self._current_index + 1) % len(self._players)
+
+    def pass_turn(self) -> None:
+        self.end_turn()
