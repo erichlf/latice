@@ -70,7 +70,11 @@ def snapshot(game):
 
 
 def test_outcome_and_enums_shape():
-    assert [member.name for member in EndReason] == ["IMMEDIATE_WIN", "FORCED_PASS"]
+    assert [member.name for member in EndReason] == [
+        "IMMEDIATE_WIN",
+        "FORCED_PASS",
+        "TIMEOUT",
+    ]
     assert [member.name for member in Payment] == ["SUNSTONE", "HALFSTONES"]
     assert [field.name for field in fields(Outcome)] == ["winner", "reason"]
     alice = Player("Alice")
@@ -97,6 +101,11 @@ def test_outcome_non_end_reason_raises_type_error(reason):
 def test_outcome_immediate_win_without_winner_raises_value_error():
     with pytest.raises(ValueError):
         Outcome(None, EndReason.IMMEDIATE_WIN)
+
+
+def test_outcome_timeout_without_winner_raises_value_error():
+    with pytest.raises(ValueError):
+        Outcome(None, EndReason.TIMEOUT)
 
 
 @pytest.mark.parametrize("board", [None, "board", 42, object()])

@@ -1,8 +1,11 @@
 import random
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum, auto
 
 from latice.board import BOARD_SIZE, Board
+from latice.clock import ChessClock, TurnTimer
 from latice.player import Player
 from latice.scoring import Award, ScoringMode, score_placement
 from latice.tiles import Tile, shuffle
@@ -11,6 +14,7 @@ from latice.tiles import Tile, shuffle
 class EndReason(Enum):
     IMMEDIATE_WIN = auto()
     FORCED_PASS = auto()
+    TIMEOUT = auto()
 
 
 class Payment(Enum):
@@ -30,6 +34,8 @@ class Outcome:
             raise TypeError("reason must be an EndReason")
         if self.reason is EndReason.IMMEDIATE_WIN and self.winner is None:
             raise ValueError("immediate win requires a winner")
+        if self.reason is EndReason.TIMEOUT and self.winner is None:
+            raise ValueError("timeout requires a winner")
 
 
 class Game:
@@ -40,6 +46,8 @@ class Game:
         first_player_index: int,
         rng: random.Random | None = None,
         mode: ScoringMode = ScoringMode.STANDARD,
+        clock: TurnTimer | ChessClock | None = None,
+        time_source: Callable[[], float] | None = None,
     ) -> None:
         if not isinstance(board, Board):
             raise TypeError("board must be a Board")
@@ -61,6 +69,14 @@ class Game:
             raise ValueError("first_player_index out of range")
         if not isinstance(mode, ScoringMode):
             raise TypeError("mode must be a ScoringMode")
+        if clock is not None and not isinstance(clock, (TurnTimer, ChessClock)):
+            raise TypeError("clock must be a TurnTimer, ChessClock, or None")
+        if time_source is not None and not callable(time_source):
+            raise TypeError("time_source must be callable or None")
+        if clock is None and time_source is not None:
+            raise ValueError("time_source requires a clock")
+        if isinstance(clock, ChessClock) and len(players) != 2:
+            raise ValueError("chess clock requires exactly two players")
         self._board = board
         self._players = list(players)
         self._current_index = first_player_index
@@ -70,10 +86,26 @@ class Game:
         self._free_moves = 0
         self._outcome: Outcome | None = None
         self._wind_discard: list[Tile] = []
+        self._clock = clock
+        self._time_source: Callable[[], float] | None = None
+        if clock is not None:
+            source = time_source if time_source is not None else time.monotonic
+            self._time_source = source
+            now = source()
+            clock._start(
+                source,
+                self._players[self._current_index],
+                self._current_index,
+                now,
+            )
 
     @property
     def board(self) -> Board:
         return self._board
+
+    @property
+    def clock(self) -> TurnTimer | ChessClock | None:
+        return self._clock
 
     @property
     def players(self) -> list[Player]:
@@ -157,6 +189,7 @@ class Game:
         self._turn_placements += 1
         if not player.pool and not player.rack:
             self._outcome = Outcome(player, EndReason.IMMEDIATE_WIN)
+            self._stop_clock_at_win()
         return award
 
     def play_wind_tile(
@@ -194,6 +227,7 @@ class Game:
         self._free_moves += 1
         if not player.pool and not player.rack:
             self._outcome = Outcome(player, EndReason.IMMEDIATE_WIN)
+            self._stop_clock_at_win()
 
     def exchange_tiles(
         self, indices: list[int] | tuple[int, ...], payment: Payment | None = None
@@ -383,6 +417,14 @@ class Game:
     def end_turn(self) -> None:
         if self._outcome is not None:
             raise ValueError("game is over")
+        clock = self._clock
+        now = None
+        if clock is not None and clock.is_running:
+            now = self._time_source()
+        self._finish_turn(now)
+
+    def _finish_turn(self, now: float | None) -> None:
+        # now is None when no running clock needs settlement.
         for member in self._players:
             member.sunstones = min(member.sunstones, 3)
         self._turn_placements = 0
@@ -398,8 +440,34 @@ class Game:
             ]
             winner = lowest_players[0] if len(lowest_players) == 1 else None
             self._outcome = Outcome(winner, EndReason.FORCED_PASS)
+            if self._clock is not None and now is not None:
+                self._clock._stop_settled(now)
             return
         self._current_index = (self._current_index + 1) % len(self._players)
+        if self._clock is not None and now is not None:
+            self._clock._settle_turn(
+                now, self.current_player, self._current_index
+            )
 
     def pass_turn(self) -> None:
         self.end_turn()
+
+    def _stop_clock_at_win(self) -> None:
+        clock = self._clock
+        if clock is not None and clock.is_running:
+            clock._stop_at_win(self._time_source())
+
+    def update_clock(self) -> bool:
+        clock = self._clock
+        if clock is None or not clock.is_running:
+            return False
+        now = self._time_source()
+        if not clock._is_expired(now):
+            return False
+        if isinstance(clock, TurnTimer):
+            self._finish_turn(now)
+        elif isinstance(clock, ChessClock):
+            other = self._players[1 - clock.active_player_index]
+            clock._expire()
+            self._outcome = Outcome(other, EndReason.TIMEOUT)
+        return True
