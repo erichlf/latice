@@ -127,7 +127,9 @@ class Game:
             self._outcome = Outcome(player, EndReason.IMMEDIATE_WIN)
         return award
 
-    def exchange_tiles(self, indices, payment: Payment | None = None) -> None:
+    def exchange_tiles(
+        self, indices: list[int] | tuple[int, ...], payment: Payment | None = None
+    ) -> None:
         if self._outcome is not None:
             raise ValueError("game is over")
         if not isinstance(indices, (list, tuple)):
