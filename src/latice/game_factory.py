@@ -5,12 +5,10 @@ from collections.abc import Sequence
 from enum import Enum, auto
 from typing import TYPE_CHECKING
 
-from latice.board import Board
-from latice.player import Player, _validate_setup, standard_setup, tournament_setup
-from latice.tiles import build_deck, shuffle
-
 if TYPE_CHECKING:
+    from latice.board import Board
     from latice.game import Game
+    from latice.player import Player
 
 
 class SetupKind(Enum):
@@ -113,6 +111,10 @@ def _preset_setup(
     first_player_index: int,
     setup: SetupKind,
 ) -> tuple[Board, list[Player]]:
+    from latice.board import Board
+    from latice.player import Player
+    from latice.tiles import build_deck, shuffle
+
     coords, sunstones, halfstones = _PRESET_CONFIG[setup]
     player_count = len(stripped_names)
     deck = build_deck()
@@ -147,7 +149,9 @@ def create_game(
     seed: int | None = None,
     setup: SetupKind = SetupKind.STANDARD,
 ) -> Game:
+    from latice.board import Board
     from latice.game import Game
+    from latice.player import _validate_setup, standard_setup, tournament_setup
 
     if not isinstance(setup, SetupKind):
         raise TypeError("setup must be a SetupKind")
