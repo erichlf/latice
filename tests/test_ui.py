@@ -19,9 +19,16 @@ from latice.player import Player
 from latice.tiles import WIND_TILE, Color, Shape, Tile
 from latice.ui import app as app_module
 from latice.ui.app import App, main
-from latice.ui.layout import Layout, compute_layout
+from latice.ui.layout import GAP, Layout, compute_layout
 from latice.ui.manager import ScreenId, ScreenManager
-from latice.ui.screens import GameScreen, ResultScreen, Screen, SetupScreen
+from latice.ui.screens import (
+    GameScreen,
+    PendingExchange,
+    PendingPlacement,
+    ResultScreen,
+    Screen,
+    SetupScreen,
+)
 from latice.ui.theme import Theme
 
 
@@ -2060,7 +2067,7 @@ PANEL_FONT_SIZES = (24, 22, 20, 18, 16, 14, 12, 10)
 STATUS_LINE_COUNT = 2
 BUTTON_HEIGHT = 40
 BUTTON_ROWS = 3
-BUTTON_STACK_HEIGHT = BUTTON_ROWS * BUTTON_HEIGHT + (BUTTON_ROWS - 1) * 16
+BUTTON_STACK_HEIGHT = BUTTON_ROWS * BUTTON_HEIGHT + (BUTTON_ROWS - 1) * GAP
 
 
 def panel_inner_width(layout, theme):
@@ -2146,15 +2153,22 @@ def fit_test_text(font, text, max_width):
     return text[:low]
 
 
+def expected_button_font(theme, label_text, max_width):
+    for size in PANEL_FONT_SIZES:
+        font = theme.get_font(size)
+        if font.size(label_text)[0] <= max_width:
+            return font
+    raise AssertionError(f"button label does not fit: {label_text!r}")
+
+
 def expected_button_surface(label_text, theme, size, enabled=True):
     surface = pygame.Surface(size)
     surface.fill(theme.background)
     color = theme.text if enabled else theme.disabled
     pygame.draw.rect(surface, color, surface.get_rect(), width=2)
-    font = theme.get_font(24)
-    fitted = fit_test_text(font, label_text, size[0] - 8)
-    if fitted:
-        label = font.render(fitted, True, color)
+    font = expected_button_font(theme, label_text, size[0] - 8)
+    if label_text:
+        label = font.render(label_text, True, color)
         surface.blit(label, label.get_rect(center=surface.get_rect().center))
     return surface
 
@@ -3260,7 +3274,7 @@ def test_game_screen_paid_move_on_board_legal_cell_holds_pending_payment():
     surface = pygame.Surface(layout.window_size)
     screen.draw(surface, layout)
 
-    assert screen.pending_action == ("placement", (0, (4, 5)))
+    assert screen.pending_action == PendingPlacement(0, (4, 5))
     assert screen.selected_index == 0
     assert screen.dragging is False
     assert place_calls == []
@@ -4133,7 +4147,7 @@ def test_game_screen_paid_placement_with_each_payment(
         click(screen, slot.center)
         motion(screen, cell.center)
         release(screen, cell.center)
-    assert screen.pending_action == ("placement", (0, (4, 5)))
+    assert screen.pending_action == PendingPlacement(0, (4, 5))
     assert screen.dragging is False
     assert place_calls == []
 
@@ -4187,7 +4201,7 @@ def test_game_screen_paid_exchange_with_each_payment(
     assert screen.exchange_selection == {0, 1}
     click_center(screen, buttons[0])
 
-    assert screen.pending_action == ("exchange", (0, 1))
+    assert screen.pending_action == PendingExchange((0, 1))
     assert screen.exchange_selection == {0, 1}
     assert exchange_calls == []
 
@@ -4226,7 +4240,7 @@ def test_game_screen_payment_cancel_clears_placement_selection(cancel_method):
     buttons = panel_button_rects(layout, theme)
     click_slot(screen, slot)
     click(screen, cell_rect(layout, 4, 5).center)
-    assert screen.pending_action == ("placement", (0, (4, 5)))
+    assert screen.pending_action == PendingPlacement(0, (4, 5))
     before = snapshot_game(game)
 
     if cancel_method == "button":
@@ -4257,7 +4271,7 @@ def test_game_screen_payment_cancel_clears_exchange_selection(cancel_method):
     click(screen, slots[0].center)
     click(screen, slots[1].center)
     click_center(screen, buttons[0])
-    assert screen.pending_action == ("exchange", (0, 1))
+    assert screen.pending_action == PendingExchange((0, 1))
     before = snapshot_game(game)
 
     if cancel_method == "button":
@@ -4284,7 +4298,7 @@ def test_game_screen_unaffordable_pending_payment_disables_choices():
     buttons = panel_button_rects(layout, theme)
     click_slot(screen, slot)
     click(screen, cell_rect(layout, 4, 5).center)
-    assert screen.pending_action == ("placement", (0, (4, 5)))
+    assert screen.pending_action == PendingPlacement(0, (4, 5))
 
     surface = pygame.Surface(layout.window_size)
     screen.draw(surface, layout)
@@ -4301,12 +4315,12 @@ def test_game_screen_unaffordable_pending_payment_disables_choices():
     before = snapshot_game(game)
     click_center(screen, buttons[0])
     click_center(screen, buttons[1])
-    assert screen.pending_action == ("placement", (0, (4, 5)))
+    assert screen.pending_action == PendingPlacement(0, (4, 5))
     assert snapshot_game(game) == before
     click(screen, slot.center)
     release(screen, slot.center)
     click(screen, cell_rect(layout, 4, 4).center)
-    assert screen.pending_action == ("placement", (0, (4, 5)))
+    assert screen.pending_action == PendingPlacement(0, (4, 5))
     assert screen.selected_index == 0
     assert screen.dragging is False
     assert snapshot_game(game) == before
@@ -4317,6 +4331,33 @@ def test_game_screen_unaffordable_pending_payment_disables_choices():
     assert screen.exchange_mode is False
     assert screen.exchange_selection == set()
     assert snapshot_game(game) == before
+
+
+def test_game_screen_payment_buttons_show_full_labels_at_minimum_size():
+    game = make_second_placement_game(0, 0)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game, (800, 600))
+    slot = rack_slots(layout, theme.gap)[0]
+    click_slot(screen, slot)
+    click(screen, cell_rect(layout, 4, 5).center)
+    assert screen.pending_action == PendingPlacement(0, (4, 5))
+
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    labels = [
+        ("1 Sunstone (have 0)", False),
+        ("2 Halfstones (have 0)", False),
+        ("Cancel", True),
+    ]
+    for (label_text, _enabled), button in zip(
+        labels, panel_button_rects(layout, theme)
+    ):
+        assert any(
+            theme.get_font(size).size(label_text)[0] <= button.width - 8
+            for size in PANEL_FONT_SIZES
+        )
+    assert_panel_buttons_drawn(surface, theme, layout, labels)
 
 
 def test_game_screen_status_lines_show_paid_and_free_moves():
@@ -4434,13 +4475,13 @@ def test_game_screen_rejected_payment_keeps_pending_state_and_feedback():
     buttons = panel_button_rects(layout, theme)
     click_slot(screen, slot)
     click(screen, cell_rect(layout, 4, 4).center)
-    assert screen.pending_action == ("placement", (0, (4, 4)))
+    assert screen.pending_action == PendingPlacement(0, (4, 4))
     before = snapshot_game(game)
 
     click_center(screen, buttons[0])
 
     assert game.calls == [(0, (4, 4), Payment.SUNSTONE)]
-    assert screen.pending_action == ("placement", (0, (4, 4)))
+    assert screen.pending_action == PendingPlacement(0, (4, 4))
     assert screen.selected_index == 0
     assert screen.exchange_selection == set()
     assert snapshot_game(game) == before
