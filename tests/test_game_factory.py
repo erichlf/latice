@@ -2,7 +2,6 @@ import random
 from collections import Counter
 
 import pytest
-
 from support import CountingSequence
 
 from latice.board import Board
