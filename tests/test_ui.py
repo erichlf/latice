@@ -5565,7 +5565,7 @@ def test_game_screen_winning_wind_play_ends_game_and_disables_panel():
     alice = make_player("Alice", rack=[WIND_TILE], pool=[])
     game = Game(board, [alice, make_player("Bob")], 0)
     screen, theme, _assets, _switches = make_render_screen()
-    _surface, layout = enter_and_draw(screen, game)
+    baseline, layout = enter_and_draw(screen, game)
     slot = rack_slots(layout, theme.gap)[0]
 
     click(screen, slot.center)
@@ -5592,10 +5592,7 @@ def test_game_screen_winning_wind_play_ends_game_and_disables_panel():
             ("Buy Wind (3)", False),
         ],
     )
-    for row in range(9):
-        for col in range(9):
-            rect = cell_rect(layout, row, col)
-            assert surface.get_at(rect.topleft)[:3] != theme.accent
+    assert_board_wind_outlines(surface, baseline, layout, theme, set())
 
 
 @pytest.mark.parametrize(
