@@ -13,7 +13,7 @@ MIN_WINDOW_SIZE = (800, 600)
 
 
 class App:
-    def __init__(self):
+    def __init__(self) -> None:
         pygame.init()
         pygame.font.init()
         pygame.display.set_mode(WINDOW_SIZE, pygame.RESIZABLE)
@@ -43,7 +43,9 @@ class App:
 
         self.manager.switch_to(ScreenId.SETUP)
 
-    def step(self, dt=0.0, events=None):
+    def step(
+        self, dt: float = 0.0, events: list[pygame.event.Event] | None = None
+    ) -> bool:
         if not self.running:
             return False
         if events is None:
@@ -66,7 +68,7 @@ class App:
         screen.draw(pygame.display.get_surface(), self.layout)
         return True
 
-    def run(self):
+    def run(self) -> None:
         clock = pygame.time.Clock()
         try:
             while self.running:
@@ -77,7 +79,7 @@ class App:
             pygame.quit()
 
 
-def main():
+def main() -> None:
     app = App()
     if os.environ.get("SDL_VIDEODRIVER") == "dummy":
         return

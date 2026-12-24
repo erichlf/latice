@@ -11,10 +11,10 @@ class Theme:
     gap = GAP
     title_height = TITLE_HEIGHT
 
-    def __init__(self):
-        self._font_cache = {}
+    def __init__(self) -> None:
+        self._font_cache: dict[int, pygame.font.Font] = {}
 
-    def get_font(self, size):
+    def get_font(self, size: int) -> pygame.font.Font:
         if size not in self._font_cache:
             self._font_cache[size] = pygame.font.Font(None, size)
         return self._font_cache[size]
