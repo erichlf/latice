@@ -25,6 +25,7 @@ from latice.ui.screens import (
     GameScreen,
     PendingExchange,
     PendingPlacement,
+    PendingWindAction,
     ResultScreen,
     Screen,
     SetupScreen,
@@ -60,6 +61,7 @@ class GameStub:
         self.outcome = None
         self.is_next_move_free = True
         self.free_moves_remaining = 0
+        self.wind_buyback_cost = 3
 
     def place_tile(self, index, pos, payment=None):
         return None
@@ -72,6 +74,15 @@ class GameStub:
 
     def available_payments(self):
         return ()
+
+    def play_wind_tile(self, index, source, dest, payment=None):
+        return None
+
+    def buy_back_wind(self):
+        return None
+
+    def can_buy_back_wind(self):
+        return False
 
 
 @pytest.mark.parametrize(
@@ -903,6 +914,14 @@ def make_invalid_payload(case):
             tile_at=lambda pos: None,
             is_sun_square=lambda pos: False,
             is_moon_square=lambda pos: False,
+            can_shift=lambda source, dest: False,
+        )
+    elif case == "board-missing-can-shift":
+        stub.board = SimpleNamespace(
+            tile_at=lambda pos: None,
+            is_sun_square=lambda pos: False,
+            is_moon_square=lambda pos: False,
+            can_place=lambda tile, pos: False,
         )
     elif case == "player-missing-attr":
         stub.players = [
@@ -928,6 +947,18 @@ def make_invalid_payload(case):
         stub.exchange_tiles = None
     elif case == "missing-available-payments":
         stub.available_payments = None
+    elif case == "missing-play-wind-tile":
+        stub.play_wind_tile = None
+    elif case == "missing-buy-back-wind":
+        stub.buy_back_wind = None
+    elif case == "missing-can-buy-back-wind":
+        stub.can_buy_back_wind = None
+    elif case == "missing-wind-buyback-cost":
+        del stub.wind_buyback_cost
+    elif case == "wind-buyback-cost-not-int":
+        stub.wind_buyback_cost = "3"
+    elif case == "wind-buyback-cost-bool":
+        stub.wind_buyback_cost = True
     elif case == "missing-free-moves-remaining":
         del stub.free_moves_remaining
     elif case == "free-moves-remaining-not-int":
@@ -950,6 +981,7 @@ def make_invalid_payload(case):
     [
         "missing-board",
         "board-missing-can-place",
+        "board-missing-can-shift",
         "player-missing-attr",
         "current-player-missing-name",
         "outcome-missing-winner",
@@ -959,6 +991,12 @@ def make_invalid_payload(case):
         "missing-end-turn",
         "missing-exchange-tiles",
         "missing-available-payments",
+        "missing-play-wind-tile",
+        "missing-buy-back-wind",
+        "missing-can-buy-back-wind",
+        "missing-wind-buyback-cost",
+        "wind-buyback-cost-not-int",
+        "wind-buyback-cost-bool",
         "missing-free-moves-remaining",
         "free-moves-remaining-not-int",
         "free-moves-remaining-bool",
@@ -2321,6 +2359,62 @@ def make_panel_game(player_count):
     return Game(Board(), players, 0)
 
 
+def make_buyback_game(
+    player_count=2,
+    sunstones=5,
+    rack_tiles=None,
+    pool_tiles=None,
+    discard=True,
+):
+    names = ["Alice", "Bob", "Cara", "Dana"][:player_count]
+    if rack_tiles is None:
+        rack_tiles = [
+            WIND_TILE,
+            Tile(Color.YELLOW, Shape.FEATHER),
+        ]
+    if pool_tiles is None:
+        pool_tiles = [Tile(Color.RED, Shape.FLOWER)]
+    alice = make_player(
+        names[0], rack=rack_tiles, pool=pool_tiles, sunstones=sunstones
+    )
+    players = [alice] + [make_player(name) for name in names[1:]]
+    board = Board()
+    if discard:
+        board.seed((4, 4), Tile(Color.NAVY, Shape.TURTLE))
+    game = Game(board, players, 0)
+    if discard:
+        wind_index = next(
+            index for index, tile in enumerate(rack_tiles) if tile.is_wind
+        )
+        game.play_wind_tile(wind_index, (4, 4), (4, 5))
+    return game
+
+
+def make_full_rack_buyback_game():
+    board = Board()
+    board.seed((4, 4), Tile(Color.RED, Shape.BIRD))
+    alice = make_player(
+        "Alice",
+        rack=[
+            Tile(Color.RED, Shape.FLOWER),
+            Tile(Color.YELLOW, Shape.FEATHER),
+            Tile(Color.NAVY, Shape.TURTLE),
+            Tile(Color.GREEN, Shape.BIRD),
+            Tile(Color.TEAL, Shape.GECKO),
+        ],
+        sunstones=5,
+    )
+    bob = make_player(
+        "Bob",
+        rack=[WIND_TILE],
+        pool=[Tile(Color.PURPLE, Shape.BIRD)],
+    )
+    game = Game(board, [alice, bob], 1)
+    game.play_wind_tile(0, (4, 4), (4, 5))
+    game.end_turn()
+    return game
+
+
 @pytest.mark.parametrize("player_count", [2, 3, 4])
 @pytest.mark.parametrize(
     "size", [(800, 600), (1200, 800), (1600, 1000)]
@@ -2458,8 +2552,89 @@ def test_game_screen_draws_enabled_normal_buttons_in_fixed_area(size):
     screen.draw(surface, layout)
 
     assert_panel_buttons_drawn(
-        surface, theme, layout, [("End Turn", True), ("Exchange", True)]
+        surface,
+        theme,
+        layout,
+        [("End Turn", True), ("Exchange", True), ("Buy Wind (3)", False)],
     )
+
+
+@pytest.mark.parametrize("player_count", [2, 3, 4])
+@pytest.mark.parametrize(
+    "size", [(800, 600), (1200, 800), (1600, 1000)]
+)
+def test_game_screen_buy_wind_label_matches_player_count_and_size(
+    size, player_count
+):
+    screen, theme, _assets, _switches = make_render_screen()
+    game = make_buyback_game(player_count=player_count, sunstones=5)
+    assert game.can_buy_back_wind() is True
+    screen.enter(game)
+    layout = compute_layout(size)
+    surface = pygame.Surface(size)
+
+    screen.draw(surface, layout)
+
+    cost = game.wind_buyback_cost
+    assert_panel_buttons_drawn(
+        surface,
+        theme,
+        layout,
+        [
+            ("End Turn", True),
+            ("Exchange", True),
+            (f"Buy Wind ({cost})", True),
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    "case", ["empty-discard", "full-rack", "insufficient", "game-over"]
+)
+def test_game_screen_buy_wind_disabled_reasons_draw_disabled_and_ignore_click(
+    case,
+):
+    if case == "empty-discard":
+        game = make_buyback_game(discard=False, sunstones=5)
+    elif case == "full-rack":
+        game = make_full_rack_buyback_game()
+    elif case == "insufficient":
+        game = make_buyback_game(sunstones=2)
+    else:
+        game = make_buyback_game(
+            rack_tiles=[WIND_TILE], pool_tiles=[], sunstones=5
+        )
+    assert game.can_buy_back_wind() is False
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    before = snapshot_game(game)
+    buttons = panel_button_rects(layout, theme)
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    active = not game.game_over
+    exchange_enabled = active and bool(game.current_player.pool)
+    expected_status = "Alice wins" if game.game_over else "Alice's turn"
+
+    assert_panel_buttons_drawn(
+        surface,
+        theme,
+        layout,
+        [
+            ("End Turn", active),
+            ("Exchange", exchange_enabled),
+            (f"Buy Wind ({game.wind_buyback_cost})", False),
+        ],
+    )
+
+    click_center(screen, buttons[2])
+
+    assert snapshot_game(game) == before
+    assert screen._feedback_text == ""
+    assert screen.pending_action is None
+    assert screen.selected_index is None
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_status_text(surface, theme, layout, expected_status)
 
 
 class OutcomeNoneGame:
@@ -2471,6 +2646,7 @@ class OutcomeNoneGame:
         self.outcome = None
         self.is_next_move_free = False
         self.free_moves_remaining = 0
+        self.wind_buyback_cost = 3
 
     def place_tile(self, index, pos, payment=None):
         return None
@@ -2483,6 +2659,15 @@ class OutcomeNoneGame:
 
     def available_payments(self):
         return ()
+
+    def play_wind_tile(self, index, source, dest, payment=None):
+        return None
+
+    def buy_back_wind(self):
+        return None
+
+    def can_buy_back_wind(self):
+        return False
 
 
 def test_game_screen_game_over_without_winner_draws_game_over_status_and_no_accent():
@@ -2499,7 +2684,10 @@ def test_game_screen_game_over_without_winner_draws_game_over_status_and_no_acce
     blocks = player_block_rects(layout, theme, 3, 24)
     assert_accent_blocks(surface, blocks, theme)
     assert_panel_buttons_drawn(
-        surface, theme, layout, [("End Turn", False), ("Exchange", False)]
+        surface,
+        theme,
+        layout,
+        [("End Turn", False), ("Exchange", False), ("Buy Wind (3)", False)],
     )
 
 
@@ -2551,7 +2739,10 @@ def test_game_screen_game_over_winner_status_accent_and_rack_and_buttons():
         assets.tile(Tile(Color.RED, Shape.FLOWER)), cell, theme.background
     )
     assert_panel_buttons_drawn(
-        surface, theme, layout, [("End Turn", False), ("Exchange", False)]
+        surface,
+        theme,
+        layout,
+        [("End Turn", False), ("Exchange", False), ("Buy Wind (3)", False)],
     )
 
 
@@ -2614,7 +2805,10 @@ def test_game_screen_draws_no_game_state(size):
     )
     buttons = panel_button_rects(layout, theme)
     assert_panel_buttons_drawn(
-        surface, theme, layout, [("End Turn", False), ("Exchange", False)]
+        surface,
+        theme,
+        layout,
+        [("End Turn", False), ("Exchange", False), ("Buy Wind", False)],
     )
     blank = pygame.Rect(
         panel.x + theme.gap,
@@ -2708,6 +2902,9 @@ def snapshot_game(game):
         game.current_player.name,
         game.game_over,
         game.outcome,
+        getattr(game, "_free_moves", None),
+        getattr(game, "_turn_placements", None),
+        tuple(getattr(game, "wind_discard_pile", ())),
     )
 
 
@@ -3190,52 +3387,6 @@ def test_game_screen_illegal_drop_keeps_selection_ends_drag_and_unchanged_state(
     assert_status_text(surface, theme, layout, "Illegal placement.")
 
 
-def test_game_screen_wind_press_shows_feedback_change_no_selection_and_no_state():
-    tile = Tile(Color.YELLOW, Shape.FEATHER)
-    game = make_placement_game(rack_tiles=[tile, WIND_TILE])
-    place_calls = spy_place_tile(game)
-    screen, theme, _assets, _switches = make_render_screen()
-    _surface, layout = enter_and_draw(screen, game)
-    slots = rack_slots(layout, theme.gap)
-    before = snapshot_game(game)
-
-    click(screen, slots[1].center)
-    assert screen.selected_index is None
-    assert screen.dragging is False
-    click(screen, cell_rect(layout, 4, 4).center)
-    assert screen.selected_index is None
-    surface = pygame.Surface(layout.window_size)
-    screen.draw(surface, layout)
-
-    assert place_calls == []
-    assert snapshot_game(game) == before
-    assert_status_text(surface, theme, layout, "Wind tiles cannot be placed.")
-
-
-def test_game_screen_wind_press_keeps_existing_color_selection():
-    tiles = [
-        Tile(Color.YELLOW, Shape.FEATHER),
-        WIND_TILE,
-    ]
-    game = make_placement_game(rack_tiles=tiles)
-    place_calls = spy_place_tile(game)
-    screen, theme, _assets, _switches = make_render_screen()
-    _surface, layout = enter_and_draw(screen, game)
-    slots = rack_slots(layout, theme.gap)
-    click_slot(screen, slots[0])
-    before = snapshot_game(game)
-
-    click(screen, slots[1].center)
-    surface = pygame.Surface(layout.window_size)
-    screen.draw(surface, layout)
-
-    assert screen.selected_index == 0
-    assert screen.dragging is False
-    assert place_calls == []
-    assert snapshot_game(game) == before
-    assert_status_text(surface, theme, layout, "Wind tiles cannot be placed.")
-
-
 def test_game_screen_board_press_with_nothing_selected_is_silent():
     game = make_placement_game()
     place_calls = spy_place_tile(game)
@@ -3302,6 +3453,7 @@ class RaisingPlacementGame:
         self.outcome = None
         self.is_next_move_free = True
         self.free_moves_remaining = 0
+        self.wind_buyback_cost = 3
         self.message = message
         self.calls = []
 
@@ -3317,6 +3469,15 @@ class RaisingPlacementGame:
 
     def available_payments(self):
         return ()
+
+    def play_wind_tile(self, index, source, dest, payment=None):
+        return None
+
+    def buy_back_wind(self):
+        return None
+
+    def can_buy_back_wind(self):
+        return False
 
 
 @pytest.mark.parametrize(
@@ -3906,6 +4067,384 @@ def spy_exchange_tiles(game):
     return calls
 
 
+def spy_buy_back_wind(game):
+    calls = []
+    original = game.buy_back_wind
+
+    def buy_back_wind():
+        calls.append(())
+        return original()
+
+    game.buy_back_wind = buy_back_wind
+    return calls
+
+
+def spy_play_wind_tile(game):
+    calls = []
+    original = game.play_wind_tile
+
+    def play_wind_tile(index, source, dest, payment=None):
+        calls.append((index, source, dest, payment))
+        return original(index, source, dest, payment)
+
+    game.play_wind_tile = play_wind_tile
+    return calls
+
+
+def test_game_screen_buy_back_wind_calls_engine_and_preserves_selection():
+    game = make_buyback_game(sunstones=5)
+    buy_calls = spy_buy_back_wind(game)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    buttons = panel_button_rects(layout, theme)
+    slot = rack_slots(layout, theme.gap)[0]
+    click_slot(screen, slot)
+    assert screen.selected_index == 0
+    assert game.current_player.rack[0] == Tile(Color.YELLOW, Shape.FEATHER)
+    before_sunstones = game.current_player.sunstones
+    before_discard = list(game.wind_discard_pile)
+
+    click_center(screen, buttons[2])
+
+    assert buy_calls == [()]
+    assert game.current_player.rack[-1] == WIND_TILE
+    assert len(game.current_player.rack) == 2
+    assert game.current_player.sunstones == before_sunstones - 3
+    assert len(game.wind_discard_pile) == len(before_discard) - 1
+    assert screen.selected_index == 0
+    assert screen.dragging is False
+    assert screen._feedback_text == ""
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_status_lines(
+        surface, theme, layout, 2, ["Next move: Free", "Free moves: 1"]
+    )
+
+    bought_slot = rack_slots(layout, theme.gap)[1]
+    click(screen, bought_slot.center)
+
+    assert screen.wind_index == 1
+    assert screen.selected_index == 1
+    assert screen.dragging is False
+
+
+def test_game_screen_buy_back_wind_repeated_buys():
+    board = Board()
+    board.seed((4, 4), Tile(Color.NAVY, Shape.TURTLE))
+    alice = make_player(
+        "Alice",
+        rack=[WIND_TILE, WIND_TILE],
+        pool=[Tile(Color.RED, Shape.FLOWER)],
+        sunstones=6,
+    )
+    game = Game(board, [alice, make_player("Bob")], 0)
+    game.play_wind_tile(0, (4, 4), (4, 5))
+    game.play_wind_tile(0, (4, 5), (4, 6))
+    assert len(game.wind_discard_pile) == 2
+    buy_calls = spy_buy_back_wind(game)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    button = panel_button_rects(layout, theme)[2]
+
+    click_center(screen, button)
+    assert buy_calls == [()]
+    assert len(game.current_player.rack) == 1
+    assert len(game.wind_discard_pile) == 1
+    assert game.current_player.sunstones == 3
+    assert game.can_buy_back_wind() is True
+
+    click_center(screen, button)
+    assert buy_calls == [(), ()]
+    assert game.current_player.rack == [WIND_TILE, WIND_TILE]
+    assert game.wind_discard_pile == []
+    assert game.current_player.sunstones == 0
+    assert game.can_buy_back_wind() is False
+
+
+def make_wind_game(rack_tiles=None, board=None, pool_tiles=None):
+    if board is None:
+        board = Board()
+        board.seed((4, 4), Tile(Color.NAVY, Shape.TURTLE))
+    if rack_tiles is None:
+        rack_tiles = [WIND_TILE, Tile(Color.YELLOW, Shape.FEATHER)]
+    if pool_tiles is None:
+        pool_tiles = [Tile(Color.RED, Shape.FLOWER)]
+    alice = make_player("Alice", rack=rack_tiles, pool=pool_tiles)
+    return Game(board, [alice, make_player("Bob")], 0)
+
+
+def make_paid_wind_game(sunstones=2, halfstones=2):
+    board = Board()
+    board.seed((4, 4), Tile(Color.RED, Shape.BIRD))
+    alice = make_player(
+        "Alice",
+        rack=[Tile(Color.RED, Shape.FLOWER), WIND_TILE],
+        pool=[Tile(Color.NAVY, Shape.TURTLE)],
+    )
+    game = Game(board, [alice, make_player("Bob")], 0)
+    game.place_tile(0, (4, 5))
+    alice.sunstones = sunstones
+    alice.halfstones = halfstones
+    return game
+
+
+def expected_candidate_sources(board):
+    sources = set()
+    for row in range(9):
+        for col in range(9):
+            pos = (row, col)
+            tile = board.tile_at(pos)
+            if tile is None or tile.is_wind:
+                continue
+            for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                dest = (row + dr, col + dc)
+                if 0 <= dest[0] < 9 and 0 <= dest[1] < 9:
+                    if board.can_shift(pos, dest):
+                        sources.add(pos)
+                        break
+    return sources
+
+
+def expected_wind_destinations(board, source):
+    row, col = source
+    destinations = set()
+    for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+        dest = (row + dr, col + dc)
+        if 0 <= dest[0] < 9 and 0 <= dest[1] < 9:
+            if board.can_shift(source, dest):
+                destinations.add(dest)
+    return destinations
+
+
+def assert_board_wind_outlines(surface, baseline, layout, theme, expected):
+    for row in range(9):
+        for col in range(9):
+            pos = (row, col)
+            rect = cell_rect(layout, row, col)
+            if pos in expected:
+                assert_outline(surface, rect, theme, width=3)
+                assert_interior_unchanged(surface, baseline, rect, inset=3)
+            else:
+                assert surface.get_at(rect.topleft)[:3] != theme.accent
+
+
+def assert_blank_button(surface, theme, button):
+    assert surface.get_at(button.topleft)[:3] == theme.background
+
+
+def test_game_screen_wind_entry_selects_rack_tile_and_shows_cancel_panel():
+    game = make_wind_game()
+    screen, theme, _assets, _switches = make_render_screen()
+    baseline, layout = enter_and_draw(screen, game)
+    slots = rack_slots(layout, theme.gap)
+    before = snapshot_game(game)
+
+    click(screen, slots[0].center)
+
+    assert screen.selected_index == 0
+    assert screen.dragging is False
+    assert screen._feedback_text == ""
+    assert snapshot_game(game) == before
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_outline(surface, slots[0], theme, width=4)
+    buttons = panel_button_rects(layout, theme)
+    assert_panel_buttons_drawn(
+        surface, theme, layout, [("Cancel", True)]
+    )
+    assert_blank_button(surface, theme, buttons[1])
+    assert_blank_button(surface, theme, buttons[2])
+    sources = expected_candidate_sources(game.board)
+    assert sources == {(4, 4)}
+    assert_board_wind_outlines(surface, baseline, layout, theme, sources)
+
+
+@pytest.mark.parametrize(
+    "case", ["empty-board", "no-legal-shift", "unaffordable-paid"]
+)
+def test_game_screen_wind_entry_refused_keeps_selection_state_and_feedback(
+    case,
+):
+    if case == "empty-board":
+        board = Board()
+        rack_tiles = [Tile(Color.YELLOW, Shape.FEATHER), WIND_TILE]
+        game = make_wind_game(rack_tiles=rack_tiles, board=board)
+    elif case == "no-legal-shift":
+        board = Board()
+        board.seed((4, 4), WIND_TILE)
+        rack_tiles = [Tile(Color.YELLOW, Shape.FEATHER), WIND_TILE]
+        game = make_wind_game(rack_tiles=rack_tiles, board=board)
+    else:
+        board = Board()
+        board.seed((4, 4), Tile(Color.RED, Shape.BIRD))
+        alice = make_player(
+            "Alice",
+            rack=[
+                Tile(Color.RED, Shape.FLOWER),
+                Tile(Color.YELLOW, Shape.FEATHER),
+                WIND_TILE,
+            ],
+            pool=[Tile(Color.NAVY, Shape.TURTLE)],
+        )
+        game = Game(board, [alice, make_player("Bob")], 0)
+        game.place_tile(0, (4, 5))
+        alice.sunstones = 0
+        alice.halfstones = 0
+    assert game.is_next_move_free is (case != "unaffordable-paid")
+    if case == "unaffordable-paid":
+        assert game.available_payments() == ()
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slots = rack_slots(layout, theme.gap)
+    click_slot(screen, slots[0])
+    assert screen.selected_index == 0
+    before = snapshot_game(game)
+
+    click(screen, slots[1].center)
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    assert screen.selected_index == 0
+    assert screen.dragging is False
+    assert screen._feedback_text == "No legal wind shift."
+    assert snapshot_game(game) == before
+    assert_status_text(surface, theme, layout, "No legal wind shift.")
+    exchange_enabled = case != "unaffordable-paid"
+    assert_panel_buttons_drawn(
+        surface,
+        theme,
+        layout,
+        [
+            ("End Turn", True),
+            ("Exchange", exchange_enabled),
+            ("Buy Wind (3)", False),
+        ],
+    )
+
+    screen.update(1.0)
+    screen.draw(surface, layout)
+    assert_status_text(surface, theme, layout, "No legal wind shift.")
+    screen.update(1.0)
+    screen.draw(surface, layout)
+    assert_status_text(surface, theme, layout, "Alice's turn")
+
+
+@pytest.mark.parametrize(
+    "size", [(800, 600), (1200, 800), (1600, 1000)]
+)
+def test_game_screen_wind_highlights_sources_then_source_and_destinations(
+    size,
+):
+    board = Board()
+    source_a = (4, 4)
+    source_c = (7, 7)
+    tile = Tile(Color.NAVY, Shape.TURTLE)
+    board.seed(source_a, tile)
+    board.seed(source_c, Tile(Color.RED, Shape.FLOWER))
+    board.seed((0, 0), tile)
+    board.seed((0, 1), tile)
+    board.seed((1, 0), tile)
+    board.seed((6, 6), WIND_TILE)
+    game = make_wind_game(rack_tiles=[WIND_TILE], board=board)
+    screen, theme, _assets, _switches = make_render_screen()
+    baseline, layout = enter_and_draw(screen, game, size)
+    slots = rack_slots(layout, theme.gap)
+
+    click(screen, slots[0].center)
+    surface = pygame.Surface(size)
+    screen.draw(surface, layout)
+    sources = expected_candidate_sources(board)
+    assert source_a in sources and source_c in sources
+    assert (6, 6) not in sources
+    assert_board_wind_outlines(surface, baseline, layout, theme, sources)
+    assert surface.get_at(cell_rect(layout, 6, 6).topleft)[:3] != theme.accent
+
+    click(screen, cell_rect(layout, *source_a).center)
+    surface = pygame.Surface(size)
+    screen.draw(surface, layout)
+    destinations = expected_wind_destinations(board, source_a)
+    assert destinations == {(3, 4), (5, 4), (4, 3), (4, 5)}
+    expected_after_pick = {source_a} | destinations
+    assert_board_wind_outlines(
+        surface, baseline, layout, theme, expected_after_pick
+    )
+    assert surface.get_at(cell_rect(layout, *source_c).topleft)[:3] != (
+        theme.accent
+    )
+
+
+@pytest.mark.parametrize(
+    "size", [(800, 600), (1200, 800), (1600, 1000)]
+)
+def test_game_screen_wind_hover_previews_source_on_legal_destination_only(
+    size,
+):
+    board = Board()
+    source_tile = Tile(Color.NAVY, Shape.TURTLE)
+    board.seed((4, 4), source_tile)
+    game = make_wind_game(rack_tiles=[WIND_TILE], board=board)
+    screen, theme, assets, _switches = make_render_screen()
+    baseline, layout = enter_and_draw(screen, game, size)
+    slots = rack_slots(layout, theme.gap)
+    click(screen, slots[0].center)
+    click(screen, cell_rect(layout, 4, 4).center)
+
+    legal = cell_rect(layout, 4, 5)
+    motion(screen, legal.center)
+    surface = pygame.Surface(size)
+    screen.draw(surface, layout)
+    assert surface.get_at(legal.center)[:3] == scaled_center(
+        assets.tile(source_tile), legal, theme.background
+    )
+
+    illegal = cell_rect(layout, 0, 0)
+    motion(screen, illegal.center)
+    surface = pygame.Surface(size)
+    screen.draw(surface, layout)
+    assert surface.get_at(illegal.center)[:3] == scaled_center(
+        assets.sun_square(), illegal, theme.background
+    )
+    assert surface.get_at(illegal.center)[:3] != scaled_center(
+        assets.tile(source_tile), illegal, theme.background
+    )
+
+    occupied = cell_rect(layout, 4, 4)
+    motion(screen, occupied.center)
+    surface = pygame.Surface(size)
+    screen.draw(surface, layout)
+    assert surface.get_at(occupied.center)[:3] == scaled_center(
+        assets.tile(source_tile), occupied, theme.background
+    )
+    assert_interior_unchanged(surface, baseline, occupied, inset=3)
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [("boom", "boom"), ("", "Cannot buy back wind.")],
+)
+def test_game_screen_buy_back_wind_value_error_shows_feedback_and_keeps_state(
+    message, expected
+):
+    game = make_buyback_game(sunstones=5)
+
+    def raising_buy_back_wind():
+        raise ValueError(message)
+
+    game.buy_back_wind = raising_buy_back_wind
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    button = panel_button_rects(layout, theme)[2]
+    before = snapshot_game(game)
+
+    click_center(screen, button)
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    assert snapshot_game(game) == before
+    assert screen._feedback_text == expected
+    assert_status_text(surface, theme, layout, expected)
+
+
 def test_game_screen_end_turn_button_rotates_refills_rack_and_clears_selection():
     board = Board()
     board.seed((4, 4), Tile(Color.RED, Shape.BIRD))
@@ -4096,7 +4635,10 @@ def test_game_screen_exchange_button_disabled(case):
     surface = pygame.Surface(layout.window_size)
     screen.draw(surface, layout)
     assert_panel_buttons_drawn(
-        surface, theme, layout, [("End Turn", True), ("Exchange", False)]
+        surface,
+        theme,
+        layout,
+        [("End Turn", True), ("Exchange", False), ("Buy Wind (3)", False)],
     )
 
 
@@ -4404,14 +4946,23 @@ def test_game_screen_inactive_panel_buttons_disabled_and_ignore_clicks(
     layout = compute_layout((1200, 800))
     surface = pygame.Surface((1200, 800))
     screen.draw(surface, layout)
+    expected_buy_label = "Buy Wind" if game is None else "Buy Wind (3)"
     assert_panel_buttons_drawn(
-        surface, theme, layout, [("End Turn", False), ("Exchange", False)]
+        surface,
+        theme,
+        layout,
+        [
+            ("End Turn", False),
+            ("Exchange", False),
+            (expected_buy_label, False),
+        ],
     )
     before = snapshot_game(game) if game is not None else None
     buttons = panel_button_rects(layout, theme)
 
     click_center(screen, buttons[0])
     click_center(screen, buttons[1])
+    click_center(screen, buttons[2])
 
     assert screen.pending_action is None
     assert screen.exchange_mode is False
@@ -4451,6 +5002,7 @@ class RaisingPaidPlacementGame:
         self.outcome = None
         self.is_next_move_free = False
         self.free_moves_remaining = 0
+        self.wind_buyback_cost = 3
         self.calls = []
 
     def place_tile(self, index, pos, payment=None):
@@ -4465,6 +5017,15 @@ class RaisingPaidPlacementGame:
 
     def available_payments(self):
         return (Payment.SUNSTONE,)
+
+    def play_wind_tile(self, index, source, dest, payment=None):
+        return None
+
+    def buy_back_wind(self):
+        return None
+
+    def can_buy_back_wind(self):
+        return False
 
 
 def test_game_screen_rejected_payment_keeps_pending_state_and_feedback():
@@ -4505,3 +5066,598 @@ def test_game_screen_rejected_payment_keeps_pending_state_and_feedback():
     assert screen.exchange_mode is False
     assert screen.exchange_selection == set()
     assert snapshot_game(game) == before
+
+
+def test_game_screen_wind_repick_switches_clears_source_and_rejects_illegal():
+    board = Board()
+    source_a = (4, 4)
+    source_c = (7, 7)
+    board.seed(source_a, Tile(Color.NAVY, Shape.TURTLE))
+    board.seed(source_c, Tile(Color.RED, Shape.FLOWER))
+    game = make_wind_game(rack_tiles=[WIND_TILE], board=board)
+    screen, theme, _assets, _switches = make_render_screen()
+    baseline, layout = enter_and_draw(screen, game)
+    slots = rack_slots(layout, theme.gap)
+    before = snapshot_game(game)
+
+    click(screen, slots[0].center)
+    click(screen, cell_rect(layout, *source_a).center)
+    assert screen.wind_source == source_a
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_board_wind_outlines(
+        surface,
+        baseline,
+        layout,
+        theme,
+        {source_a} | expected_wind_destinations(board, source_a),
+    )
+
+    click(screen, cell_rect(layout, *source_c).center)
+    assert screen.wind_source == source_c
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_board_wind_outlines(
+        surface,
+        baseline,
+        layout,
+        theme,
+        {source_c} | expected_wind_destinations(board, source_c),
+    )
+    assert surface.get_at(cell_rect(layout, *source_a).topleft)[:3] != (
+        theme.accent
+    )
+
+    click(screen, cell_rect(layout, *source_c).center)
+    assert screen.wind_source is None
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_board_wind_outlines(
+        surface,
+        baseline,
+        layout,
+        theme,
+        expected_candidate_sources(board),
+    )
+
+    click(screen, cell_rect(layout, *source_a).center)
+    illegal_cell = cell_rect(layout, 0, 8)
+    click(screen, illegal_cell.center)
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    assert screen.wind_source == source_a
+    assert screen.wind_index == 0
+    assert screen.selected_index == 0
+    assert screen.dragging is False
+    assert screen.pending_action is None
+    assert screen._feedback_text == "Illegal shift."
+    assert snapshot_game(game) == before
+    assert_status_text(surface, theme, layout, "Illegal shift.")
+    assert_board_wind_outlines(
+        surface,
+        baseline,
+        layout,
+        theme,
+        {source_a} | expected_wind_destinations(board, source_a),
+    )
+    assert_panel_buttons_drawn(
+        surface, theme, layout, [("Cancel", True)]
+    )
+
+
+def test_game_screen_wind_ignores_drag_gestures_for_entry_source_and_dest():
+    board = Board()
+    board.seed((4, 4), Tile(Color.NAVY, Shape.TURTLE))
+    game = make_wind_game(rack_tiles=[WIND_TILE], board=board)
+    play_calls = spy_play_wind_tile(game)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    source = cell_rect(layout, 4, 4)
+    dest = cell_rect(layout, 4, 5)
+
+    click(screen, slot.center)
+    motion(screen, source.center)
+    release(screen, source.center)
+    assert screen.wind_source is None
+    assert screen.pending_action is None
+
+    click(screen, source.center)
+    assert screen.wind_source == (4, 4)
+    motion(screen, dest.center)
+    release(screen, dest.center)
+
+    assert screen.wind_source == (4, 4)
+    assert screen.pending_action is None
+    assert screen.wind_index == 0
+    assert play_calls == []
+
+
+def test_game_screen_wind_rack_click_active_cancels_and_other_wind_switches():
+    board = Board()
+    board.seed((4, 4), Tile(Color.NAVY, Shape.TURTLE))
+    game = make_wind_game(rack_tiles=[WIND_TILE, WIND_TILE], board=board)
+    screen, theme, _assets, _switches = make_render_screen()
+    baseline, layout = enter_and_draw(screen, game)
+    slots = rack_slots(layout, theme.gap)
+    before = snapshot_game(game)
+
+    click(screen, slots[0].center)
+    click(screen, cell_rect(layout, 4, 4).center)
+    assert screen.wind_source == (4, 4)
+    click(screen, slots[1].center)
+
+    assert screen.wind_index == 1
+    assert screen.selected_index == 1
+    assert screen.wind_source is None
+    assert screen.dragging is False
+    assert screen._feedback_text == ""
+    assert snapshot_game(game) == before
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_outline(surface, slots[1], theme, width=4)
+    assert surface.get_at(slots[0].topleft)[:3] != theme.accent
+    assert_board_wind_outlines(
+        surface,
+        baseline,
+        layout,
+        theme,
+        expected_candidate_sources(board),
+    )
+
+    click(screen, slots[1].center)
+
+    assert screen.wind_index is None
+    assert screen.wind_source is None
+    assert screen.selected_index is None
+    assert screen.dragging is False
+    assert snapshot_game(game) == before
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_panel_buttons_drawn(
+        surface,
+        theme,
+        layout,
+        [("End Turn", True), ("Exchange", True), ("Buy Wind (3)", False)],
+    )
+    for row in range(9):
+        for col in range(9):
+            rect = cell_rect(layout, row, col)
+            assert surface.get_at(rect.topleft)[:3] != theme.accent
+    assert surface.get_at(slots[1].topleft)[:3] != theme.accent
+
+
+def test_game_screen_wind_colour_tile_click_exits_to_placement_selection():
+    board = Board()
+    board.seed((4, 4), Tile(Color.YELLOW, Shape.TURTLE))
+    colour = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_wind_game(
+        rack_tiles=[WIND_TILE, colour], board=board
+    )
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slots = rack_slots(layout, theme.gap)
+    before = snapshot_game(game)
+
+    click(screen, slots[0].center)
+    click(screen, cell_rect(layout, 4, 4).center)
+    assert screen.wind_index == 0
+    assert screen.wind_source == (4, 4)
+    click_slot(screen, slots[1])
+
+    assert screen.wind_index is None
+    assert screen.wind_source is None
+    assert screen.selected_index == 1
+    assert screen.dragging is False
+    assert screen.pending_action is None
+    assert snapshot_game(game) == before
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_outline(surface, slots[1], theme, width=4)
+    assert surface.get_at(slots[0].topleft)[:3] != theme.accent
+    assert_panel_buttons_drawn(
+        surface,
+        theme,
+        layout,
+        [("End Turn", True), ("Exchange", True), ("Buy Wind (3)", False)],
+    )
+    for pos in ((3, 4), (5, 4), (4, 3), (4, 5)):
+        assert_outline(
+            surface, cell_rect(layout, *pos), theme, width=3
+        )
+
+
+def test_game_screen_wind_entry_closed_during_pending_payment():
+    board = Board()
+    board.seed((4, 4), Tile(Color.RED, Shape.BIRD))
+    alice = make_player(
+        "Alice",
+        rack=[
+            Tile(Color.RED, Shape.TURTLE),
+            Tile(Color.RED, Shape.FLOWER),
+            WIND_TILE,
+        ],
+        pool=[Tile(Color.NAVY, Shape.TURTLE)],
+    )
+    game = Game(board, [alice, make_player("Bob")], 0)
+    game.place_tile(0, (4, 5))
+    alice.sunstones = 1
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slots = rack_slots(layout, theme.gap)
+    click_slot(screen, slots[0])
+    click(screen, cell_rect(layout, 4, 6).center)
+    assert screen.pending_action == PendingPlacement(0, (4, 6))
+    before = snapshot_game(game)
+
+    click(screen, slots[1].center)
+
+    assert screen.pending_action == PendingPlacement(0, (4, 6))
+    assert screen.wind_index is None
+    assert screen.selected_index == 0
+    assert snapshot_game(game) == before
+
+
+def test_game_screen_mouse_only_wind_play_moves_tile_and_clears_mode():
+    board = Board()
+    tile = Tile(Color.NAVY, Shape.TURTLE)
+    board.seed((4, 4), tile)
+    game = make_wind_game(rack_tiles=[WIND_TILE], board=board)
+    play_calls = spy_play_wind_tile(game)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+
+    click(screen, slot.center)
+    click(screen, cell_rect(layout, 4, 4).center)
+    click(screen, cell_rect(layout, 4, 5).center)
+
+    assert play_calls == [(0, (4, 4), (4, 5), None)]
+    assert game.board.tile_at((4, 5)) is tile
+    assert game.board.tile_at((4, 4)) is None
+    assert game.current_player.rack == []
+    assert game.wind_discard_pile == [WIND_TILE]
+    assert screen.selected_index is None
+    assert screen.dragging is False
+    assert screen.wind_index is None
+    assert screen.wind_source is None
+    assert screen.pending_action is None
+    assert screen._feedback_text == ""
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_status_text(surface, theme, layout, "Alice's turn")
+    assert_status_lines(
+        surface, theme, layout, 2, ["Next move: Free", "Free moves: 1"]
+    )
+    assert_panel_buttons_drawn(
+        surface,
+        theme,
+        layout,
+        [("End Turn", True), ("Exchange", False), ("Buy Wind (3)", False)],
+    )
+
+
+def test_game_screen_wind_play_spending_granted_free_move_keeps_count():
+    board = Board()
+    board.seed((4, 4), Tile(Color.RED, Shape.BIRD))
+    alice = make_player(
+        "Alice",
+        rack=[Tile(Color.RED, Shape.FLOWER), WIND_TILE],
+        pool=[Tile(Color.NAVY, Shape.TURTLE)],
+    )
+    game = Game(board, [alice, make_player("Bob")], 0)
+    game.place_tile(0, (4, 5))
+    game.grant_free_move()
+    game.grant_free_move()
+    assert game.free_moves_remaining == 2
+    play_calls = spy_play_wind_tile(game)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+
+    click(screen, slot.center)
+    click(screen, cell_rect(layout, 4, 4).center)
+    click(screen, cell_rect(layout, 3, 4).center)
+
+    assert play_calls == [(0, (4, 4), (3, 4), None)]
+    assert game.free_moves_remaining == 2
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_status_lines(
+        surface, theme, layout, 2, ["Next move: Free", "Free moves: 2"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("payment_name", "expected_payment", "sunstones", "halfstones"),
+    [
+        ("sunstone", Payment.SUNSTONE, 2, 3),
+        ("halfstone", Payment.HALFSTONES, 3, 2),
+    ],
+)
+def test_game_screen_paid_wind_waits_for_payment_and_applies_it(
+    payment_name, expected_payment, sunstones, halfstones
+):
+    game = make_paid_wind_game(sunstones, halfstones)
+    play_calls = spy_play_wind_tile(game)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    buttons = panel_button_rects(layout, theme)
+    source_rect = cell_rect(layout, 4, 4)
+    dest_rect = cell_rect(layout, 3, 4)
+    before = snapshot_game(game)
+
+    click(screen, slot.center)
+    click(screen, source_rect.center)
+    click(screen, dest_rect.center)
+
+    assert screen.pending_action == PendingWindAction(0, (4, 4), (3, 4))
+    assert screen.wind_index == 0
+    assert screen.wind_source == (4, 4)
+    assert play_calls == []
+    assert snapshot_game(game) == before
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    player = game.current_player
+    assert_panel_buttons_drawn(
+        surface,
+        theme,
+        layout,
+        [
+            (f"1 Sunstone (have {player.sunstones})", sunstones >= 1),
+            (f"2 Halfstones (have {player.halfstones})", halfstones >= 2),
+            ("Cancel", True),
+        ],
+    )
+    assert_outline(surface, source_rect, theme, width=3)
+    assert_outline(surface, dest_rect, theme, width=3)
+
+    payment_row = 0 if payment_name == "sunstone" else 1
+    click_center(screen, buttons[payment_row])
+
+    assert play_calls == [(0, (4, 4), (3, 4), expected_payment)]
+    assert screen.pending_action is None
+    assert screen.wind_index is None
+    assert screen.wind_source is None
+    assert screen.selected_index is None
+    assert screen.dragging is False
+    assert screen._feedback_text == ""
+    assert game.board.tile_at((3, 4)) == Tile(Color.RED, Shape.BIRD)
+    assert game.board.tile_at((4, 4)) is None
+    assert game.wind_discard_pile == [WIND_TILE]
+    if expected_payment is Payment.SUNSTONE:
+        assert player.sunstones == sunstones - 1
+        assert player.halfstones == halfstones
+    else:
+        assert player.sunstones == sunstones
+        assert player.halfstones == halfstones - 2
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_status_text(surface, theme, layout, "Alice's turn")
+    assert_status_lines(
+        surface, theme, layout, 2, ["Next move: Free", "Free moves: 1"]
+    )
+    buy_enabled = player.sunstones >= game.wind_buyback_cost
+    assert_panel_buttons_drawn(
+        surface,
+        theme,
+        layout,
+        [
+            ("End Turn", True),
+            ("Exchange", False),
+            ("Buy Wind (3)", buy_enabled),
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"), [("boom", "boom"), ("", "Illegal shift.")]
+)
+def test_game_screen_rejected_paid_wind_keeps_pending_action_and_feedback(
+    message, expected
+):
+    game = make_paid_wind_game(2, 2)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    buttons = panel_button_rects(layout, theme)
+    click(screen, slot.center)
+    click(screen, cell_rect(layout, 4, 4).center)
+    click(screen, cell_rect(layout, 3, 4).center)
+    pending = PendingWindAction(0, (4, 4), (3, 4))
+    assert screen.pending_action == pending
+    calls = []
+
+    def raising_play_wind_tile(index, source, dest, payment=None):
+        calls.append((index, source, dest, payment))
+        raise ValueError(message)
+
+    game.play_wind_tile = raising_play_wind_tile
+    before = snapshot_game(game)
+
+    click_center(screen, buttons[0])
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    assert calls == [(0, (4, 4), (3, 4), Payment.SUNSTONE)]
+    assert_pending_wind_state(screen, pending)
+    assert snapshot_game(game) == before
+    assert screen._feedback_text == expected
+    assert_status_text(surface, theme, layout, expected)
+    assert_panel_buttons_drawn(
+        surface,
+        theme,
+        layout,
+        [
+            ("1 Sunstone (have 2)", True),
+            ("2 Halfstones (have 2)", True),
+            ("Cancel", True),
+        ],
+    )
+
+
+def assert_pending_wind_state(screen, pending):
+    assert screen.pending_action == pending
+    assert screen.wind_index == 0
+    assert screen.wind_source == (4, 4)
+    assert screen.selected_index == 0
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"), [("boom", "boom"), ("", "Illegal shift.")]
+)
+def test_game_screen_rejected_free_wind_keeps_mode_and_source(
+    message, expected
+):
+    board = Board()
+    board.seed((4, 4), Tile(Color.NAVY, Shape.TURTLE))
+    game = make_wind_game(rack_tiles=[WIND_TILE], board=board)
+    calls = []
+
+    def raising_play_wind_tile(index, source, dest, payment=None):
+        calls.append((index, source, dest, payment))
+        raise ValueError(message)
+
+    game.play_wind_tile = raising_play_wind_tile
+    screen, theme, _assets, _switches = make_render_screen()
+    baseline, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    before = snapshot_game(game)
+
+    click(screen, slot.center)
+    click(screen, cell_rect(layout, 4, 4).center)
+    click(screen, cell_rect(layout, 4, 5).center)
+    motion(screen, layout.panel_rect.center)
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    assert calls == [(0, (4, 4), (4, 5), None)]
+    assert screen.pending_action is None
+    assert screen.wind_index == 0
+    assert screen.wind_source == (4, 4)
+    assert screen.selected_index == 0
+    assert screen.dragging is False
+    assert snapshot_game(game) == before
+    assert screen._feedback_text == expected
+    assert_status_text(surface, theme, layout, expected)
+    assert_panel_buttons_drawn(
+        surface, theme, layout, [("Cancel", True)]
+    )
+    assert_outline(surface, slot, theme, width=4)
+    assert_board_wind_outlines(
+        surface,
+        baseline,
+        layout,
+        theme,
+        {(4, 4)} | expected_wind_destinations(board, (4, 4)),
+    )
+
+
+def test_game_screen_winning_wind_play_ends_game_and_disables_panel():
+    board = Board()
+    tile = Tile(Color.RED, Shape.BIRD)
+    board.seed((4, 4), tile)
+    alice = make_player("Alice", rack=[WIND_TILE], pool=[])
+    game = Game(board, [alice, make_player("Bob")], 0)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+
+    click(screen, slot.center)
+    click(screen, cell_rect(layout, 4, 4).center)
+    click(screen, cell_rect(layout, 4, 5).center)
+
+    assert game.game_over is True
+    assert game.outcome.winner is alice
+    assert game.wind_discard_pile == [WIND_TILE]
+    assert screen.wind_index is None
+    assert screen.wind_source is None
+    assert screen.selected_index is None
+    assert screen.pending_action is None
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_status_text(surface, theme, layout, "Alice wins")
+    assert_panel_buttons_drawn(
+        surface,
+        theme,
+        layout,
+        [
+            ("End Turn", False),
+            ("Exchange", False),
+            ("Buy Wind (3)", False),
+        ],
+    )
+    for row in range(9):
+        for col in range(9):
+            rect = cell_rect(layout, row, col)
+            assert surface.get_at(rect.topleft)[:3] != theme.accent
+
+
+@pytest.mark.parametrize(
+    "cancel_method", ["button", "escape", "right", "focus"]
+)
+@pytest.mark.parametrize(
+    "stage", ["no-source", "source-picked", "payment-pending"]
+)
+def test_game_screen_wind_cancel_paths_at_each_stage(
+    cancel_method, stage
+):
+    if stage == "payment-pending":
+        game = make_paid_wind_game(2, 2)
+    else:
+        board = Board()
+        board.seed((4, 4), Tile(Color.NAVY, Shape.TURTLE))
+        game = make_wind_game(rack_tiles=[WIND_TILE], board=board)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slots = rack_slots(layout, theme.gap)
+    buttons = panel_button_rects(layout, theme)
+    before = snapshot_game(game)
+
+    click(screen, slots[0].center)
+    if stage in ("source-picked", "payment-pending"):
+        click(screen, cell_rect(layout, 4, 4).center)
+    if stage == "payment-pending":
+        click(screen, cell_rect(layout, 3, 4).center)
+        assert screen.pending_action == PendingWindAction(
+            0, (4, 4), (3, 4)
+        )
+    else:
+        assert screen.pending_action is None
+    assert screen.wind_index == 0
+
+    if cancel_method == "button":
+        cancel_button = buttons[2] if stage == "payment-pending" else buttons[0]
+        click_center(screen, cancel_button)
+    elif cancel_method == "escape":
+        screen.handle_event(keydown(pygame.K_ESCAPE))
+    elif cancel_method == "right":
+        click(screen, cell_rect(layout, 4, 4).center, button=3)
+    else:
+        screen.handle_event(pygame.event.Event(pygame.WINDOWFOCUSLOST))
+
+    assert screen.pending_action is None
+    assert screen.wind_index is None
+    assert screen.wind_source is None
+    assert screen.selected_index is None
+    assert screen.dragging is False
+    assert screen.exchange_mode is False
+    assert screen.exchange_selection == set()
+    assert screen._feedback_text == ""
+    assert snapshot_game(game) == before
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_status_text(surface, theme, layout, "Alice's turn")
+    assert_panel_buttons_drawn(
+        surface,
+        theme,
+        layout,
+        [("End Turn", True), ("Exchange", True), ("Buy Wind (3)", False)],
+    )
+    for row in range(9):
+        for col in range(9):
+            rect = cell_rect(layout, row, col)
+            assert surface.get_at(rect.topleft)[:3] != theme.accent
+    assert surface.get_at(slots[0].topleft)[:3] != theme.accent
