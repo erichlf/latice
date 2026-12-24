@@ -44,6 +44,13 @@ class ScreenManager:
         if screen_id is self._current_screen_id:
             return
         screen = self._screens[screen_id]
+        previous_screen = self._current_screen
+        previous_id = self._current_screen_id
         self._current_screen = screen
         self._current_screen_id = screen_id
-        screen.enter(payload)
+        try:
+            screen.enter(payload)
+        except Exception:
+            self._current_screen = previous_screen
+            self._current_screen_id = previous_id
+            raise

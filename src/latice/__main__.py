@@ -1,19 +1,6 @@
-import random
-from collections.abc import Sequence
-
-from latice.board import Board
-from latice.game import Game
-from latice.player import standard_setup
+from latice.game_factory import create_game
 from latice.ui import app as ui_app
 from latice.ui.screens import GameFactory
-
-
-def create_game(
-    names: Sequence[str], first_player_index: int, seed: int | None = None
-) -> Game:
-    rng = random.Random(seed)
-    players = standard_setup(names, rng)
-    return Game(Board(), players, first_player_index, rng)
 
 
 def main(

@@ -1,4 +1,7 @@
+import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import cairosvg
@@ -37,21 +40,35 @@ def generate(output_dir: Path) -> None:
             print(f"missing source SVG: {SOURCE_DIR / name}", file=sys.stderr)
             raise SystemExit(1)
 
-    output_dir.mkdir(parents=True, exist_ok=True)
-    for shape in SHAPES:
-        template = (SOURCE_DIR / f"{shape}.svg").read_text()
-        for color, (body, icon) in PALETTE.items():
-            svg = template.replace(TILE_BODY_TOKEN, body).replace(TILE_ICON_TOKEN, icon)
+    # Convert into a staging dir on the same filesystem first; publish
+    # with os.replace only after every conversion succeeds, so a failed
+    # run leaves any existing artwork in output_dir untouched.
+    parent = output_dir.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=".asset-staging-", dir=parent))
+    try:
+        for shape in SHAPES:
+            template = (SOURCE_DIR / f"{shape}.svg").read_text()
+            for color, (body, icon) in PALETTE.items():
+                svg = template.replace(TILE_BODY_TOKEN, body).replace(
+                    TILE_ICON_TOKEN, icon
+                )
+                cairosvg.svg2png(
+                    bytestring=svg.encode(),
+                    write_to=str(staging / f"tile_{color}_{shape}.png"),
+                )
+
+        for source, target in STANDALONE.items():
             cairosvg.svg2png(
-                bytestring=svg.encode(),
-                write_to=str(output_dir / f"tile_{color}_{shape}.png"),
+                url=str(SOURCE_DIR / source),
+                write_to=str(staging / target),
             )
 
-    for source, target in STANDALONE.items():
-        cairosvg.svg2png(
-            url=str(SOURCE_DIR / source),
-            write_to=str(output_dir / target),
-        )
+        output_dir.mkdir(parents=True, exist_ok=True)
+        for generated in sorted(staging.iterdir()):
+            os.replace(generated, output_dir / generated.name)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
 
 
 def main() -> None:

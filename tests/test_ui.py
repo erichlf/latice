@@ -1,6 +1,11 @@
 import ast
+import dataclasses
+import os
+import subprocess
+import sys
 from dataclasses import FrozenInstanceError
 from pathlib import Path
+from types import SimpleNamespace
 
 import pygame
 import pytest
@@ -44,6 +49,10 @@ class GameStub:
         self.current_player = Player("Player 1")
         self.game_over = False
         self.outcome = None
+        self.is_next_move_free = True
+
+    def place_tile(self, index, pos, payment=None):
+        return None
 
 
 @pytest.mark.parametrize(
@@ -84,6 +93,66 @@ def test_layout_is_frozen():
 
     with pytest.raises(FrozenInstanceError):
         layout.window_size = (800, 600)
+
+
+def test_layout_positional_constructor_derives_rack_rect():
+    layout = Layout(
+        (1200, 800),
+        (24, 24, 1152, 752),
+        (24, 24, 1152, 64),
+        (152, 104, 591, 591),
+        (888, 104, 288, 672),
+    )
+
+    assert layout.window_size == (1200, 800)
+    assert layout.content_rect == (24, 24, 1152, 752)
+    assert layout.title_rect == (24, 24, 1152, 64)
+    assert layout.board_rect == (152, 104, 591, 591)
+    assert layout.rack_rect == (152, 711, 591, 65)
+    assert layout.panel_rect == (888, 104, 288, 672)
+
+
+def test_layout_returned_rects_are_fresh_copies_not_mutable_storage():
+    layout = compute_layout((1200, 800))
+    properties = (
+        "content_rect",
+        "title_rect",
+        "board_rect",
+        "rack_rect",
+        "panel_rect",
+    )
+    expected = {name: getattr(layout, name) for name in properties}
+
+    for name in properties:
+        rect = getattr(layout, name)
+        rect.x += 100
+        rect.y += 100
+        rect.width += 100
+        rect.height += 100
+
+    for name in properties:
+        assert getattr(layout, name) == expected[name]
+    assert layout.window_size == (1200, 800)
+    first = layout.content_rect
+    assert layout.content_rect is not first
+
+
+def test_layout_public_surface_matches_constructor_without_dataclass_fields():
+    layout = compute_layout((1200, 800))
+    same = Layout(
+        (1200, 800),
+        layout.content_rect,
+        layout.title_rect,
+        layout.board_rect,
+        layout.panel_rect,
+    )
+
+    assert not dataclasses.is_dataclass(layout)
+    assert same == layout
+    assert repr(layout) == repr(same)
+    assert layout != compute_layout((800, 600))
+    with pytest.raises(FrozenInstanceError):
+        layout._board_rect = pygame.Rect(0, 0, 1, 1)
 
 
 class StubScreen:
@@ -160,6 +229,38 @@ def test_manager_switch_to_current_does_not_reenter():
     assert len(screen.enters) == 1
 
 
+class FailingScreen(StubScreen):
+    def enter(self, payload=None):
+        raise ValueError("bad payload")
+
+
+def test_manager_switch_rolls_back_previous_screen_when_enter_raises():
+    manager = ScreenManager()
+    setup = StubScreen()
+    failing = FailingScreen()
+    manager.register(ScreenId.SETUP, setup)
+    manager.register(ScreenId.GAME, failing)
+    manager.switch_to(ScreenId.SETUP)
+
+    with pytest.raises(ValueError, match="bad payload"):
+        manager.switch_to(ScreenId.GAME, object())
+
+    assert manager.current_screen is setup
+    assert manager.current_screen_id is ScreenId.SETUP
+
+
+def test_manager_switch_rolls_back_to_none_when_first_enter_raises():
+    manager = ScreenManager()
+    failing = FailingScreen()
+    manager.register(ScreenId.SETUP, failing)
+
+    with pytest.raises(ValueError, match="bad payload"):
+        manager.switch_to(ScreenId.SETUP, object())
+
+    assert manager.current_screen is None
+    assert manager.current_screen_id is None
+
+
 def test_theme_values():
     theme = Theme()
 
@@ -207,6 +308,8 @@ def test_base_screen_defaults_are_noops():
     assert screen.handle_event(pygame.event.Event(pygame.KEYDOWN)) is None
     assert screen.update(0.5) is None
     assert screen.enter(object()) is None
+    layout = compute_layout((1200, 800))
+    assert screen.layout_changed(layout) is None
     surface = pygame.Surface((1200, 800))
     surface.fill((1, 2, 3))
     assert screen.draw(surface, compute_layout((1200, 800))) is None
@@ -265,6 +368,10 @@ def test_placeholder_draw_fills_background_and_centres_title(screen_cls, title):
     rendered = theme.get_font(48).render(title, True, theme.text)
     expected.blit(rendered, rendered.get_rect(center=rect.center))
     assert surface.subsurface(rect).get_buffer().raw == expected.subsurface(rect).get_buffer().raw
+    if screen_cls is ResultScreen:
+        # Placeholder screen: every pixel matches background-plus-title,
+        # so everything outside the title is exactly the background.
+        assert surface.get_buffer().raw == expected.get_buffer().raw
 
 
 class RecordingScreen(Screen):
@@ -448,19 +555,189 @@ def test_app_resize_updates_display_and_next_draw_layout(monkeypatch):
     assert handled == []
 
 
-def test_app_rejected_resize_leaves_display_and_layout_unchanged():
+def test_app_sub_minimum_resize_clamps_to_minimum_window_size():
     app = App()
-    layout = app.layout
-    surface = pygame.display.get_surface()
     event = pygame.event.Event(
         pygame.VIDEORESIZE, {"size": (700, 500), "w": 700, "h": 500}
     )
 
     assert app.step(events=[event]) is True
 
-    assert pygame.display.get_surface() is surface
-    assert pygame.display.get_surface().get_size() == (1200, 800)
-    assert app.layout is layout
+    assert pygame.display.get_surface().get_size() == (800, 600)
+    assert app.layout.window_size == (800, 600)
+    assert app.layout == compute_layout((800, 600))
+
+
+@pytest.mark.parametrize(
+    ("requested", "enforced"),
+    [((700, 700), (800, 700)), ((900, 500), (900, 600))],
+)
+def test_app_resize_clamps_each_dimension_independently(requested, enforced):
+    app = App()
+    event = pygame.event.Event(
+        pygame.VIDEORESIZE,
+        {"size": requested, "w": requested[0], "h": requested[1]},
+    )
+
+    assert app.step(events=[event]) is True
+
+    assert pygame.display.get_surface().get_size() == enforced
+    assert app.layout.window_size == enforced
+    assert app.layout == compute_layout(enforced)
+
+
+def test_app_step_flips_display_after_drawing_once(monkeypatch):
+    app = App()
+    flips = []
+    original_flip = pygame.display.flip
+
+    def record_flip():
+        flips.append(app.manager.current_screen_id)
+        original_flip()
+
+    monkeypatch.setattr(pygame.display, "flip", record_flip)
+    assert app.step(events=[]) is True
+    assert flips == [ScreenId.SETUP]
+    flips.clear()
+    assert app.step(events=[pygame.event.Event(pygame.QUIT)]) is False
+    assert flips == []
+
+
+class LayoutRecordingScreen(RecordingScreen):
+    def __init__(self):
+        super().__init__()
+        self.layout_changes = []
+
+    def layout_changed(self, layout):
+        self.layout_changes.append(layout)
+
+
+class SwitchOnEventScreen(LayoutRecordingScreen):
+    def __init__(self, manager):
+        super().__init__()
+        self.manager = manager
+
+    def handle_event(self, event):
+        super().handle_event(event)
+        self.manager.switch_to(ScreenId.GAME)
+
+
+def test_app_step_dispatches_later_batch_events_to_captured_screen():
+    app = App()
+    manager = ScreenManager()
+    old_screen = SwitchOnEventScreen(manager)
+    new_screen = RecordingScreen()
+    manager.register(ScreenId.SETUP, old_screen)
+    manager.register(ScreenId.GAME, new_screen)
+    manager.switch_to(ScreenId.SETUP)
+    app.manager = manager
+    first = keydown(pygame.K_a)
+    second = keydown(pygame.K_b)
+
+    assert app.step(events=[first, second]) is True
+
+    assert manager.current_screen is new_screen
+    assert old_screen.events == [first, second]
+    assert new_screen.events == []
+
+
+def test_app_step_switch_then_resize_notifies_captured_screen():
+    app = App()
+    manager = ScreenManager()
+    old_screen = SwitchOnEventScreen(manager)
+    new_screen = LayoutRecordingScreen()
+    manager.register(ScreenId.SETUP, old_screen)
+    manager.register(ScreenId.GAME, new_screen)
+    manager.switch_to(ScreenId.SETUP)
+    app.manager = manager
+    switch_event = keydown(pygame.K_a)
+    resize = pygame.event.Event(
+        pygame.VIDEORESIZE, {"size": (900, 700), "w": 900, "h": 700}
+    )
+    click_event = pygame.event.Event(
+        pygame.MOUSEBUTTONDOWN, button=1, pos=(100, 100)
+    )
+
+    assert app.step(events=[switch_event, resize, click_event]) is True
+
+    assert app.layout.window_size == (900, 700)
+    assert manager.current_screen is new_screen
+    assert old_screen.events == [switch_event, click_event]
+    assert old_screen.layout_changes == [app.layout]
+    assert new_screen.events == []
+    assert new_screen.layout_changes == []
+
+
+def test_app_step_resize_then_clicks_in_same_batch_use_new_layout():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(rack_tiles=[tile])
+    place_calls = spy_place_tile(game)
+    _screen, theme, _assets, _switches = make_render_screen()
+    app = App(game_factory=lambda _names, _index, _seed: game)
+    app.manager.switch_to(ScreenId.GAME, game)
+    new_layout = compute_layout((1600, 1000))
+    slot = rack_slots(new_layout, theme.gap)[0]
+    cell = cell_rect(new_layout, 4, 4)
+    resize = pygame.event.Event(
+        pygame.VIDEORESIZE,
+        {"size": (1600, 1000), "w": 1600, "h": 1000},
+    )
+    events = [
+        resize,
+        pygame.event.Event(
+            pygame.MOUSEBUTTONDOWN, button=1, pos=slot.center
+        ),
+        pygame.event.Event(
+            pygame.MOUSEBUTTONUP, button=1, pos=slot.center
+        ),
+        pygame.event.Event(
+            pygame.MOUSEBUTTONDOWN, button=1, pos=cell.center
+        ),
+    ]
+
+    assert app.step(events=events) is True
+
+    assert place_calls == [(0, (4, 4), None)]
+    assert game.board.tile_at((4, 4)) == tile
+    assert game.current_player.rack == []
+    assert app.manager.current_screen.selected_index is None
+
+
+def test_app_step_resize_notifies_active_screen_layout_changed():
+    app = App()
+    changes = []
+    screen = app.manager.current_screen
+
+    def record(layout):
+        changes.append(layout)
+
+    screen.layout_changed = record
+    event = pygame.event.Event(
+        pygame.VIDEORESIZE, {"size": (900, 700), "w": 900, "h": 700}
+    )
+
+    assert app.step(events=[event]) is True
+
+    assert changes == [app.layout]
+    assert app.layout.window_size == (900, 700)
+
+
+def test_app_default_factory_starts_real_game():
+    app = App()
+
+    assert app.step(events=start_setup_events()) is True
+
+    assert app.manager.current_screen_id is ScreenId.GAME
+    game = app.manager.current_screen.game
+    assert isinstance(game, Game)
+    assert [player.name for player in game.players] == ["Player 1", "Player 2"]
+
+
+def test_module_create_game_re_exports_game_factory_create_game():
+    from latice import __main__ as main_module
+    from latice import game_factory
+
+    assert main_module.create_game is game_factory.create_game
 
 
 def test_main_returns_without_running_under_dummy_driver(monkeypatch):
@@ -509,11 +786,14 @@ def make_setup_screen(game_factory=None, seed=None):
     return screen, switches
 
 
-def press(screen, key, unicode=None, mod=0):
-    attrs = {"key": key, "mod": mod}
-    if unicode is not None:
-        attrs["unicode"] = unicode
-    screen.handle_event(pygame.event.Event(pygame.KEYDOWN, attrs))
+def press(screen, key, mod=0):
+    screen.handle_event(
+        pygame.event.Event(pygame.KEYDOWN, {"key": key, "mod": mod})
+    )
+
+
+def type_text(screen, text):
+    screen.handle_event(pygame.event.Event(pygame.TEXTINPUT, text=text))
 
 
 def click(screen, pos, button=1):
@@ -587,11 +867,97 @@ def test_game_screen_stores_payload_and_defaults_to_none():
 
     assert screen.game is None
 
-    payload = object()
+    payload = GameStub()
     screen.enter(payload)
     assert screen.game is payload
 
     screen.enter()
+    assert screen.game is None
+
+
+def make_invalid_payload(case):
+    stub = GameStub()
+    if case == "missing-board":
+        del stub.board
+    elif case == "board-missing-can-place":
+        stub.board = SimpleNamespace(
+            tile_at=lambda pos: None,
+            is_sun_square=lambda pos: False,
+            is_moon_square=lambda pos: False,
+        )
+    elif case == "player-missing-attr":
+        stub.players = [
+            SimpleNamespace(name="Bob", pool=[], rack=[], sunstones=0)
+        ]
+    elif case == "current-player-missing-name":
+        stub.current_player = SimpleNamespace(
+            pool=[], rack=[], sunstones=0, halfstones=0
+        )
+    elif case == "outcome-missing-winner":
+        stub.game_over = True
+        stub.outcome = SimpleNamespace()
+    elif case == "outcome-winner-not-player":
+        stub.game_over = True
+        stub.outcome = SimpleNamespace(winner=object())
+    elif case == "missing-place-tile":
+        stub.place_tile = None
+    elif case == "missing-is-next-move-free":
+        del stub.is_next_move_free
+    elif case == "game-over-not-bool":
+        stub.game_over = "no"
+    elif case == "players-not-iterable":
+        stub.players = 5
+    elif case == "players-generator":
+        stub.players = (make_player(name) for name in ("Alice", "Bob"))
+    else:
+        raise AssertionError(case)
+    return stub
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "missing-board",
+        "board-missing-can-place",
+        "player-missing-attr",
+        "current-player-missing-name",
+        "outcome-missing-winner",
+        "outcome-winner-not-player",
+        "missing-place-tile",
+        "missing-is-next-move-free",
+        "game-over-not-bool",
+        "players-not-iterable",
+        "players-generator",
+    ],
+)
+def test_game_screen_enter_rejects_invalid_payload_at_entry(case):
+    screen, _theme, _assets, _switches = make_render_screen()
+    invalid = make_invalid_payload(case)
+
+    with pytest.raises((TypeError, ValueError)):
+        screen.enter(invalid)
+
+    assert screen.game is None
+    surface = pygame.Surface((1200, 800))
+    assert screen.draw(surface, compute_layout((1200, 800))) is None
+
+
+def test_game_screen_enter_rejects_generator_players_without_consuming():
+    screen, _theme, _assets, _switches = make_render_screen()
+    stub = GameStub()
+    consumed = []
+
+    def players():
+        for name in ("Alice", "Bob"):
+            consumed.append(name)
+            yield make_player(name)
+
+    stub.players = players()
+
+    with pytest.raises(TypeError, match="players"):
+        screen.enter(stub)
+
+    assert consumed == []
     assert screen.game is None
 
 
@@ -634,8 +1000,8 @@ def test_setup_count_group_keys_change_count_and_numbers_type_in_name_field():
     assert screen.player_count == 4
 
     screen.focused_control = "name_1"
-    press(screen, pygame.K_2)
-    press(screen, pygame.K_3, unicode="3")
+    type_text(screen, "2")
+    type_text(screen, "3")
     assert screen.player_count == 4
     assert screen.name_1 == "Player 123"
 
@@ -675,20 +1041,202 @@ def test_setup_name_field_click_focus_typing_space_backspace_and_long_text():
 
     press(screen, pygame.K_BACKSPACE)
     assert screen.name_2 == "Player "
-    press(screen, pygame.K_a, unicode="A")
+    type_text(screen, "A")
     assert screen.name_2 == "Player A"
-    press(screen, pygame.K_SPACE)
+    type_text(screen, " ")
     assert screen.name_2 == "Player A "
-    press(screen, pygame.K_b)
+    type_text(screen, "b")
     assert screen.name_2 == "Player A b"
     press(screen, pygame.K_BACKSPACE)
     assert screen.name_2 == "Player A "
 
     screen.focused_control = "name_1"
     long_name = "X" * 120
-    for char in long_name:
-        press(screen, ord(char), unicode=char)
-    assert screen.name_1 == "Player 1" + long_name
+    type_text(screen, long_name)
+    assert screen.name_1 == "Player 1" + "X" * 32
+
+
+def test_setup_text_input_multichar_ime_truncates_to_remaining_allowance():
+    screen, _ = make_setup_screen()
+    screen.name_1 = "X" * 38
+
+    type_text(screen, "ab玩家")
+    assert screen.name_1 == "X" * 38 + "ab"
+    type_text(screen, "Z")
+    assert screen.name_1 == "X" * 38 + "ab"
+
+    screen.name_1 = ""
+    type_text(screen, "玩家")
+    assert screen.name_1 == "玩家"
+
+
+def test_setup_text_input_filters_non_printable_and_ignores_non_name_focus():
+    screen, _ = make_setup_screen()
+    screen.name_1 = ""
+
+    type_text(screen, "a\nb\tc")
+    assert screen.name_1 == "abc"
+
+    screen.focused_control = "count"
+    type_text(screen, "ignored")
+    assert screen.name_1 == "abc"
+
+    screen.focused_control = "start"
+    type_text(screen, "ignored")
+    assert screen.name_1 == "abc"
+
+
+def test_setup_text_input_enables_and_disables_keyboard_text_mode(monkeypatch):
+    started = []
+    stopped = []
+    monkeypatch.setattr(
+        pygame.key, "start_text_input", lambda: started.append(True)
+    )
+    monkeypatch.setattr(
+        pygame.key, "stop_text_input", lambda: stopped.append(True)
+    )
+    screen, _ = make_setup_screen()
+    assert started == [True]
+    assert stopped == []
+
+    started.clear()
+    press(screen, pygame.K_TAB)
+    assert screen.focused_control == "name_2"
+    assert started == []
+    assert stopped == []
+
+    click_center(screen, screen._count_button_rects[0])
+    assert screen.focused_control == "count"
+    assert stopped == [True]
+    started.clear()
+    stopped.clear()
+
+    click_center(screen, screen._name_rects[1])
+    assert screen.focused_control == "name_2"
+    assert started == [True]
+    assert stopped == []
+
+    press(screen, pygame.K_TAB)
+    press(screen, pygame.K_TAB)
+    assert screen.focused_control == "start"
+    assert stopped == [True]
+
+    screen.enter()
+    assert screen.focused_control == "name_1"
+    assert started[-1] is True
+
+
+def test_setup_switching_to_game_stops_text_input(monkeypatch):
+    started = []
+    stopped = []
+    monkeypatch.setattr(
+        pygame.key, "start_text_input", lambda: started.append(True)
+    )
+    monkeypatch.setattr(
+        pygame.key, "stop_text_input", lambda: stopped.append(True)
+    )
+    screen, _ = make_setup_screen(
+        game_factory=lambda _names, _index, _seed: GameStub()
+    )
+
+    screen.focused_control = "start"
+    press(screen, pygame.K_RETURN)
+
+    assert started
+    assert stopped == [True]
+
+
+def test_setup_failed_start_keeps_text_input_active_after_rollback(monkeypatch):
+    started = []
+    stopped = []
+    monkeypatch.setattr(
+        pygame.key, "start_text_input", lambda: started.append(True)
+    )
+    monkeypatch.setattr(
+        pygame.key, "stop_text_input", lambda: stopped.append(True)
+    )
+    manager = ScreenManager()
+    theme = Theme()
+    assets = AssetLoader()
+    setup = SetupScreen(
+        theme,
+        assets,
+        manager.switch_to,
+        game_factory=lambda _names, _index, _seed: object(),
+    )
+    manager.register(ScreenId.SETUP, setup)
+    manager.register(ScreenId.GAME, GameScreen(theme, assets, manager.switch_to))
+    manager.switch_to(ScreenId.SETUP)
+    setup._set_rects(compute_layout((1200, 800)))
+
+    assert setup.focused_control == "name_1"
+    assert setup._text_input_active is True
+
+    with pytest.raises(TypeError):
+        click_center(setup, setup._start_rect)
+
+    assert manager.current_screen_id is ScreenId.SETUP
+    assert manager.current_screen is setup
+    assert setup.focused_control == "name_1"
+    assert setup._text_input_active is True
+    assert stopped == []
+    assert started
+
+
+def test_setup_validation_rejects_directly_assigned_over_length_name():
+    calls = []
+
+    def factory(names, first_player_index, seed):
+        calls.append((names, first_player_index, seed))
+        return object()
+
+    screen, _switches = make_setup_screen(game_factory=factory)
+    screen.name_1 = "X" * 41
+    screen.focused_control = "start"
+
+    press(screen, pygame.K_RETURN)
+
+    assert screen.error_message == "Player 1 name must be at most 40 characters."
+    assert calls == []
+
+    screen.name_1 = " " + "X" * 40 + " "
+    press(screen, pygame.K_RETURN)
+
+    assert screen.error_message is None
+    assert calls == [(["X" * 40, "Player 2"], 0, None)]
+
+
+def test_blit_text_clips_render_to_longest_fitting_prefix():
+    class RecordingFont:
+        def __init__(self):
+            self.size_calls = []
+            self.rendered = []
+
+        def size(self, text):
+            self.size_calls.append(text)
+            return (len(text) * 10, 20)
+
+        def render(self, text, antialias, color):
+            self.rendered.append(text)
+            surface = pygame.Surface(
+                (max(1, len(text) * 10), 20), pygame.SRCALPHA
+            )
+            surface.fill((*color, 255))
+            return surface
+
+    surface = pygame.Surface((300, 100))
+    font = RecordingFont()
+    rect = pygame.Rect(10, 10, 54, 24)
+
+    Screen._blit_text(surface, font, "X" * 10000, (255, 255, 255), rect)
+
+    assert font.rendered == ["XXXXX"]
+    assert surface.get_at((rect.x + 4, rect.centery))[:3] == (255, 255, 255)
+    assert surface.get_at((rect.right - 1, rect.centery))[:3] == (
+        255,
+        255,
+        255,
+    )
 
 
 def test_setup_starting_control_click_and_arrow_keys_wrap():
@@ -731,26 +1279,31 @@ def test_setup_radio_labels_strip_names_and_fallback_to_player_slot():
     screen.name_3 = " Bob "
     screen.name_4 = ""
 
-    expected, _ = make_setup_screen()
-    expected.player_count = 4
-    expected.name_1 = "Alice"
-    expected.name_2 = "Player 2"
-    expected.name_3 = "Bob"
-    expected.name_4 = "Player 4"
-
     actual_surface, _ = draw_screen(screen)
-    expected_surface, _ = draw_screen(expected)
-
-    for actual_rect, expected_rect in zip(
-        screen._radio_rects, expected._radio_rects
+    theme = screen.theme
+    # Independently rendered expected labels: stripped names, falling back
+    # to "Player <slot>" for blank names; first entry is the selected
+    # (accent) starting player by default.
+    expected_labels = ["Alice", "Player 2", "Bob", "Player 4"]
+    font = theme.get_font(24)
+    for index, (rect, label_text) in enumerate(
+        zip(screen._radio_rects, expected_labels)
     ):
-        actual_row = pygame.image.tobytes(
-            actual_surface.subsurface(actual_rect), "RGB"
+        expected_row = pygame.Surface(rect.size)
+        expected_row.fill(theme.background)
+        marker = pygame.Rect(4, 4, 20, 20)
+        selected = index == 0
+        color = theme.accent if selected else theme.text
+        pygame.draw.rect(
+            expected_row, color, marker, width=0 if selected else 2
         )
-        expected_row = pygame.image.tobytes(
-            expected_surface.subsurface(expected_rect), "RGB"
+        label = font.render(label_text, True, color)
+        expected_row.blit(
+            label, (36, rect.height // 2 - label.get_height() // 2)
         )
-        assert actual_row == expected_row
+        assert pygame.image.tobytes(
+            actual_surface.subsurface(rect), "RGB"
+        ) == pygame.image.tobytes(expected_row, "RGB")
 
 
 def test_setup_mouse_hit_testing_follows_last_drawn_layout():
@@ -915,7 +1468,7 @@ def test_setup_validation_runs_only_on_start_and_edits_clear_error():
     assert screen.error_message == "Player 1 name must not be empty."
 
     screen.focused_control = "name_1"
-    press(screen, pygame.K_a)
+    type_text(screen, "a")
     assert screen.error_message is None
     assert screen.name_1 == "a"
 
@@ -1117,10 +1670,24 @@ def test_ui_modules_do_not_import_rules_modules():
     }
     ui_dir = Path(__file__).resolve().parent.parent / "src" / "latice" / "ui"
     files = sorted(ui_dir.glob("*.py"))
-    assert len(files) == 6
+    assert files, "no UI modules discovered"
+
+    def is_type_checking_test(test):
+        return isinstance(test, ast.Name) and test.id == "TYPE_CHECKING"
+
+    def runtime_nodes(node):
+        # Yield nodes outside `if TYPE_CHECKING:` blocks.
+        if isinstance(node, ast.If) and is_type_checking_test(node.test):
+            for child in node.orelse:
+                yield from runtime_nodes(child)
+            return
+        yield node
+        for child in ast.iter_child_nodes(node):
+            yield from runtime_nodes(child)
+
     for path in files:
         tree = ast.parse(path.read_text())
-        for node in ast.walk(tree):
+        for node in runtime_nodes(tree):
             if isinstance(node, ast.Import):
                 modules = [alias.name for alias in node.names]
             elif isinstance(node, ast.ImportFrom):
@@ -1131,6 +1698,32 @@ def test_ui_modules_do_not_import_rules_modules():
                 assert not any(
                     module == bad or module.startswith(bad + ".") for bad in forbidden
                 ), f"{path.name} imports {module}"
+
+    module_names = [
+        f"latice.ui.{path.stem}" if path.stem != "__init__" else "latice.ui"
+        for path in files
+    ]
+    code = (
+        "import importlib, sys\n"
+        f"mods = {module_names!r}\n"
+        "for name in mods:\n"
+        "    importlib.import_module(name)\n"
+        f"bad = [m for m in {sorted(forbidden)!r} if m in sys.modules]\n"
+        "assert not bad, bad\n"
+        "print('RUNTIME_IMPORT_OK')\n"
+    )
+    env = {**os.environ, "SDL_VIDEODRIVER": "dummy"}
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).resolve().parent.parent,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "RUNTIME_IMPORT_OK" in result.stdout
 
 
 def make_render_screen():
@@ -1186,6 +1779,17 @@ def test_game_screen_ignores_return_space_and_update_without_switching():
     assert switches == []
 
 
+def status_clip_rect(theme, layout, title_text="Game"):
+    title_width = theme.get_font(48).size(title_text)[0]
+    left = layout.title_rect.x + title_width + theme.gap
+    return pygame.Rect(
+        left,
+        layout.title_rect.y,
+        max(0, layout.title_rect.right - left),
+        layout.title_rect.height,
+    )
+
+
 def _expected_title_screen(theme, layout, title_text, status_text):
     expected = pygame.Surface(layout.window_size)
     expected.fill(theme.background)
@@ -1196,7 +1800,7 @@ def _expected_title_screen(theme, layout, title_text, status_text):
     )
     status = theme.get_font(24).render(status_text, True, theme.text)
     previous = expected.get_clip()
-    expected.set_clip(layout.title_rect)
+    expected.set_clip(status_clip_rect(theme, layout, title_text))
     expected.blit(status, status.get_rect(midright=layout.title_rect.midright))
     expected.set_clip(previous)
     return expected
@@ -1231,6 +1835,65 @@ def test_game_screen_draws_header_with_left_title_and_right_turn_status():
         == expected.subsurface(left).get_buffer().raw
     )
     assert_status_text(surface, theme, layout, "Alice's turn")
+
+
+def test_game_screen_long_status_name_clipped_right_of_title():
+    screen, theme, _assets, _switches = make_render_screen()
+    game = make_panel_game(2)
+    game.players[0].name = "X" * 120
+    screen.enter(game)
+    layout = compute_layout((1200, 800))
+    surface = pygame.Surface((1200, 800))
+
+    screen.draw(surface, layout)
+
+    title_rect = layout.title_rect
+    title_width = theme.get_font(48).size("Game")[0]
+    title_only = _expected_title_screen(theme, layout, "Game", "")
+    left = pygame.Rect(
+        title_rect.x,
+        title_rect.y,
+        title_width + theme.gap,
+        title_rect.height,
+    )
+    assert pygame.image.tobytes(
+        surface.subsurface(left), "RGB"
+    ) == pygame.image.tobytes(title_only.subsurface(left), "RGB")
+    status_area = status_clip_rect(theme, layout)
+    assert status_area.width > 0
+    assert pygame.image.tobytes(
+        surface.subsurface(status_area), "RGB"
+    ) != pygame.image.tobytes(title_only.subsurface(status_area), "RGB")
+
+
+def test_game_screen_long_status_name_is_fitted_before_render(monkeypatch):
+    screen, theme, _assets, _switches = make_render_screen()
+    game = make_panel_game(2)
+    game.players[0].name = "X" * 100_000
+    screen.enter(game)
+    rendered_texts = []
+    original_get_font = theme.get_font
+
+    class RecordingFont:
+        def __init__(self, font):
+            self._font = font
+
+        def __getattr__(self, name):
+            return getattr(self._font, name)
+
+        def render(self, text, *args, **kwargs):
+            rendered_texts.append(text)
+            return self._font.render(text, *args, **kwargs)
+
+    monkeypatch.setattr(
+        theme, "get_font", lambda size: RecordingFont(original_get_font(size))
+    )
+
+    surface = pygame.Surface((1200, 800))
+    screen.draw(surface, compute_layout((1200, 800)))
+
+    assert rendered_texts
+    assert max(len(text) for text in rendered_texts) <= 100
 
 
 @pytest.mark.parametrize(
@@ -1444,24 +2107,38 @@ def assert_buttons_drawn(surface, theme, layout):
         ) == pygame.image.tobytes(expected, "RGB")
 
 
+def assert_outline(surface, rect, theme, width, accent=True):
+    # Every pixel of the width-wide border on all four edges is (non-)accent.
+    for inset in range(width):
+        top = rect.y + inset
+        bottom = rect.bottom - 1 - inset
+        left = rect.x + inset
+        right = rect.right - 1 - inset
+        for x in range(rect.left, rect.right):
+            assert (surface.get_at((x, top))[:3] == theme.accent) is accent
+            assert (surface.get_at((x, bottom))[:3] == theme.accent) is accent
+        for y in range(rect.top, rect.bottom):
+            assert (surface.get_at((left, y))[:3] == theme.accent) is accent
+            assert (surface.get_at((right, y))[:3] == theme.accent) is accent
+
+
+def assert_interior_unchanged(surface, baseline, rect, inset):
+    interior = pygame.Rect(
+        rect.x + inset,
+        rect.y + inset,
+        rect.width - 2 * inset,
+        rect.height - 2 * inset,
+    )
+    assert interior.width > 0 and interior.height > 0
+    assert pygame.image.tobytes(
+        surface.subsurface(interior), "RGB"
+    ) == pygame.image.tobytes(baseline.subsurface(interior), "RGB")
+
+
 def assert_accent_blocks(surface, blocks, theme, accent_index=None):
     for index, block in enumerate(blocks):
-        corners = [
-            block.topleft,
-            (block.right - 1, block.top),
-            (block.left, block.bottom - 1),
-            (block.right - 1, block.bottom - 1),
-        ]
-        if index == accent_index:
-            assert all(
-                surface.get_at(point)[:3] == theme.accent
-                for point in corners
-            )
-        else:
-            assert all(
-                surface.get_at(point)[:3] != theme.accent
-                for point in corners
-            )
+        # Player blocks use a width-2 accent outline when accented.
+        assert_outline(surface, block, theme, width=2, accent=index == accent_index)
 
 
 def expected_player_block(player, font, theme, assets, width, height):
@@ -1587,6 +2264,28 @@ def test_game_screen_draws_panel_blocks_for_players(size, player_count):
     assert blocks[-1].bottom <= buttons[0].top - theme.gap
 
 
+def test_game_screen_accent_block_outline_leaves_interior_unchanged():
+    screen, theme, _assets, _switches = make_render_screen()
+    game = make_panel_game(2)
+    screen.enter(game)
+    layout = compute_layout((1200, 800))
+    font_size = selected_panel_size(theme, layout, 2)
+    blocks = player_block_rects(layout, theme, 2, font_size)
+
+    accented = pygame.Surface((1200, 800))
+    screen.draw(accented, layout)
+    assert_accent_blocks(accented, blocks, theme, accent_index=0)
+
+    # Move the accent to the other player; block 0's contents must be
+    # pixel-identical inside its (now unaccented) width-2 outline.
+    other_turn = Game(Board(), game.players, 1)
+    screen.enter(other_turn)
+    plain = pygame.Surface((1200, 800))
+    screen.draw(plain, layout)
+    assert_accent_blocks(plain, blocks, theme, accent_index=1)
+    assert_interior_unchanged(accented, plain, blocks[0], inset=2)
+
+
 def test_game_screen_selects_panel_font_24_and_16_for_four_players():
     screen, theme, assets, _switches = make_render_screen()
     game = make_panel_game(4)
@@ -1648,6 +2347,10 @@ class OutcomeNoneGame:
         self.current_player = self.players[0]
         self.game_over = True
         self.outcome = None
+        self.is_next_move_free = False
+
+    def place_tile(self, index, pos, payment=None):
+        return None
 
 
 def test_game_screen_game_over_without_winner_draws_game_over_status_and_no_accent():
@@ -1932,6 +2635,7 @@ def enter_and_draw(screen, game, size=(1200, 800)):
 def test_game_screen_click_select_then_board_press_places_color_tile():
     tile = Tile(Color.YELLOW, Shape.FEATHER)
     game = make_placement_game(rack_tiles=[tile])
+    place_calls = spy_place_tile(game)
     screen, theme, _assets, switches = make_render_screen()
     _surface, layout = enter_and_draw(screen, game)
     slot = rack_slots(layout, theme.gap)[0]
@@ -1946,7 +2650,9 @@ def test_game_screen_click_select_then_board_press_places_color_tile():
 
     click(screen, cell.center)
 
+    assert place_calls == [(0, (4, 4), None)]
     assert game.board.tile_at((4, 4)) == tile
+    assert game.current_player.rack == []
     assert screen.selected_index is None
     assert screen.dragging is False
     assert switches == []
@@ -2011,6 +2717,7 @@ def test_game_screen_pressing_a_different_rack_tile_switches_selection():
 def test_game_screen_drag_press_motion_release_places_on_legal_cell():
     tile = Tile(Color.YELLOW, Shape.FEATHER)
     game = make_placement_game(rack_tiles=[tile])
+    place_calls = spy_place_tile(game)
     screen, theme, _assets, switches = make_render_screen()
     _surface, layout = enter_and_draw(screen, game)
     slot = rack_slots(layout, theme.gap)[0]
@@ -2024,7 +2731,9 @@ def test_game_screen_drag_press_motion_release_places_on_legal_cell():
     motion(screen, cell.center)
     release(screen, cell.center)
 
+    assert place_calls == [(0, (4, 4), None)]
     assert game.board.tile_at((4, 4)) == tile
+    assert game.current_player.rack == []
     assert screen.selected_index is None
     assert screen.dragging is False
     assert switches == []
@@ -2198,6 +2907,7 @@ def test_game_screen_rack_hit_testing_slots_gaps_and_empty_slots(size):
 def test_game_screen_hit_testing_follows_resize_through_app_step():
     tile = Tile(Color.YELLOW, Shape.FEATHER)
     game = make_placement_game(rack_tiles=[tile])
+    place_calls = spy_place_tile(game)
     app = App(game_factory=lambda _names, _index, _seed: game)
     app.manager.switch_to(ScreenId.GAME, game)
     screen = app.manager.current_screen
@@ -2216,7 +2926,9 @@ def test_game_screen_hit_testing_follows_resize_through_app_step():
     release(screen, slot.center)
     assert screen.selected_index == 0
     click(screen, cell.center)
+    assert place_calls == [(0, (4, 4), None)]
     assert game.board.tile_at((4, 4)) == tile
+    assert game.current_player.rack == []
 
 
 @pytest.mark.parametrize("mode", ["click", "drag"])
@@ -2277,9 +2989,11 @@ def test_game_screen_return_space_other_keys_and_buttons_do_nothing():
 def test_game_screen_color_tile_with_no_legal_square_selects_silently():
     tile = Tile(Color.YELLOW, Shape.FEATHER)
     game = make_placement_game(rack_tiles=[tile], board=blocked_board())
+    place_calls = spy_place_tile(game)
     screen, theme, _assets, _switches = make_render_screen()
     surface, layout = enter_and_draw(screen, game)
     slot = rack_slots(layout, theme.gap)[0]
+    before = snapshot_game(game)
 
     click(screen, slot.center)
     release(screen, slot.center)
@@ -2288,6 +3002,8 @@ def test_game_screen_color_tile_with_no_legal_square_selects_silently():
 
     assert screen.selected_index == 0
     assert screen.dragging is False
+    assert place_calls == []
+    assert snapshot_game(game) == before
     assert_status_text(surface, theme, layout, "Alice's turn")
 
 
@@ -2515,6 +3231,7 @@ def test_game_screen_new_rejection_resets_feedback_timer():
 def test_game_screen_successful_placement_clears_feedback():
     tile = Tile(Color.YELLOW, Shape.FEATHER)
     game = make_placement_game(rack_tiles=[tile])
+    place_calls = spy_place_tile(game)
     screen, theme, _assets, _switches = make_render_screen()
     _surface, layout = enter_and_draw(screen, game)
     slot = rack_slots(layout, theme.gap)[0]
@@ -2526,7 +3243,9 @@ def test_game_screen_successful_placement_clears_feedback():
     surface = pygame.Surface(layout.window_size)
     screen.draw(surface, layout)
 
+    assert place_calls == [(0, (4, 4), None)]
     assert game.board.tile_at((4, 4)) == tile
+    assert game.current_player.rack == []
     assert screen.selected_index is None
     assert_status_text(surface, theme, layout, "Alice's turn")
 
@@ -2635,6 +3354,81 @@ def test_game_screen_game_over_ignores_mouse_motion_press_release_and_escape():
     assert_status_text(surface, theme, layout, "Alice wins")
 
 
+def test_game_screen_window_focus_lost_cancels_drag_and_clears_selection():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(rack_tiles=[tile])
+    place_calls = spy_place_tile(game)
+    screen, theme, _assets, switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    cell = cell_rect(layout, 4, 4)
+    before = snapshot_game(game)
+
+    click(screen, slot.center)
+    assert screen.selected_index == 0
+    assert screen.dragging is True
+    screen.handle_event(pygame.event.Event(pygame.WINDOWFOCUSLOST))
+    assert screen.selected_index is None
+    assert screen.dragging is False
+    release(screen, cell.center)
+
+    assert place_calls == []
+    assert snapshot_game(game) == before
+    assert switches == []
+
+
+def test_game_screen_window_focus_lost_clears_state_before_game_over_return():
+    game = make_placement_game()
+    game._outcome = Outcome(game.players[0], EndReason.IMMEDIATE_WIN)
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(game)
+    screen.selected_index = 0
+    screen.dragging = True
+    screen._pressed_was_selected = True
+
+    screen.handle_event(pygame.event.Event(pygame.WINDOWFOCUSLOST))
+
+    assert screen.selected_index is None
+    assert screen.dragging is False
+    assert screen._pressed_was_selected is False
+
+
+def test_game_screen_caches_scaled_tile_surfaces_across_frames(monkeypatch):
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    board = Board()
+    board.seed((0, 0), Tile(Color.NAVY, Shape.TURTLE))
+    game = make_placement_game(rack_tiles=[tile], board=board)
+    screen, theme, _assets, _switches = make_render_screen()
+    layout = compute_layout((1600, 1000))
+    screen.enter(game)
+    screen.layout_changed(layout)
+    slot = rack_slots(layout, theme.gap)[0]
+    cell = cell_rect(layout, 4, 4)
+    click_slot(screen, slot)
+    motion(screen, cell.center)
+    original = pygame.transform.smoothscale
+    calls = []
+
+    def counting_smoothscale(image, size):
+        calls.append((image, tuple(size)))
+        return original(image, size)
+
+    monkeypatch.setattr(
+        pygame.transform, "smoothscale", counting_smoothscale
+    )
+    surface = pygame.Surface((1600, 1000))
+    screen.draw(surface, layout)
+    first_count = len(calls)
+    assert first_count > 0
+
+    screen.draw(surface, layout)
+    assert len(calls) == first_count
+
+    new_layout = compute_layout((1200, 800))
+    screen.draw(pygame.Surface((1200, 800)), new_layout)
+    assert len(calls) > first_count
+
+
 @pytest.mark.parametrize("size", [(800, 600), (1200, 800), (1600, 1000)])
 def test_game_screen_opening_board_highlights_only_moon_square(size):
     tile = Tile(Color.YELLOW, Shape.FEATHER)
@@ -2668,7 +3462,7 @@ def test_game_screen_legal_highlights_match_board_can_place_and_exclude_occupied
     }
     assert expected
     screen, theme, _assets, _switches = make_render_screen()
-    _surface, layout = enter_and_draw(screen, game)
+    baseline, layout = enter_and_draw(screen, game)
     slot = rack_slots(layout, theme.gap)[0]
     click_slot(screen, slot)
     surface = pygame.Surface(layout.window_size)
@@ -2679,13 +3473,8 @@ def test_game_screen_legal_highlights_match_board_can_place_and_exclude_occupied
             pos = (row, col)
             rect = cell_rect(layout, row, col)
             if pos in expected:
-                assert surface.get_at(rect.topleft)[:3] == theme.accent
-                for dx in range(3):
-                    for dy in range(3):
-                        assert (
-                            surface.get_at((rect.x + dx, rect.y + dy))[:3]
-                            == theme.accent
-                        )
+                assert_outline(surface, rect, theme, width=3)
+                assert_interior_unchanged(surface, baseline, rect, inset=3)
             else:
                 assert surface.get_at(rect.topleft)[:3] != theme.accent
             if board.tile_at(pos) is not None:
@@ -2704,15 +3493,9 @@ def test_game_screen_selected_rack_slot_outline_width_four():
     selected_surface = pygame.Surface(layout.window_size)
     screen.draw(selected_surface, layout)
 
-    for dx in range(4):
-        for dy in range(4):
-            assert (
-                selected_surface.get_at((slot.x + dx, slot.y + dy))[:3]
-                == theme.accent
-            )
-    assert (
-        selected_surface.get_at((slot.x + 4, slot.y + 4))
-        == unselected_surface.get_at((slot.x + 4, slot.y + 4))
+    assert_outline(selected_surface, slot, theme, width=4)
+    assert_interior_unchanged(
+        selected_surface, unselected_surface, slot, inset=4
     )
 
 

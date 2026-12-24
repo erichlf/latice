@@ -3,9 +3,8 @@
 ## Project
 
 Pygame-ce implementation of the Latice board game. Source is in `src/latice/`
-and tests are in `tests/`. `src/latice/__main__.py` holds the placeholder window
-entry point `main()`, exposed as both `python -m latice` and the `latice`
-console script.
+and tests are in `tests/`. `src/latice/__main__.py` holds the entry point
+`main()`, exposed as both `python -m latice` and the `latice` console script.
 
 ## Commands
 
@@ -16,7 +15,7 @@ Use uv for everything. `.python-version` pins Python 3.14 (`requires-python` is
 - `uv run ruff check .` lints with line length 99 and ruff defaults.
 - `uv run pytest` runs the suite; run `uv run pytest tests/test_smoke.py` for
   just the smoke test.
-- `uv run latice` or `uv run python -m latice` opens the placeholder window.
+- `uv run latice` or `uv run python -m latice` opens the setup screen.
 
 CI runs `uv sync --locked`, `uv run ruff check .`, then `uv run pytest` on
 Ubuntu with Python 3.14, so regenerate `uv.lock` when dependencies change.
