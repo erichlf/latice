@@ -325,6 +325,70 @@ def test_tile_rejects_invalid_duck_typed_objects(display, bad):
         AssetLoader().tile(bad)
 
 
+@pytest.mark.parametrize(
+    "bad_name",
+    [
+        "x/../../outside",
+        "x\\..\\outside",
+        "..",
+        "yellow\x00feather",
+        "A" * 5000,
+        "YELLOW\n",
+    ],
+)
+def test_tile_rejects_unsafe_names_before_filesystem_access(
+    display, tmp_path, monkeypatch, bad_name
+):
+    def fail_load(*_args, **_kwargs):
+        raise AssertionError("pygame.image.load must not be called")
+
+    monkeypatch.setattr(pygame.image, "load", fail_load)
+    loader = AssetLoader(tmp_path)
+    for attr in ("color", "shape"):
+        names = {"color": "YELLOW", "shape": "FEATHER"}
+        names[attr] = bad_name
+        bad = SimpleNamespace(
+            is_wind=False,
+            color=SimpleNamespace(name=names["color"]),
+            shape=SimpleNamespace(name=names["shape"]),
+        )
+        with pytest.raises((TypeError, ValueError)) as excinfo:
+            loader.tile(bad)
+        message = str(excinfo.value)
+        assert len(message) < 100
+        assert "\x00" not in message
+        assert "\n" not in message
+        assert bad_name not in message
+
+
+def test_tile_unknown_color_or_shape_error_is_generic(display):
+    bogus = SimpleNamespace(
+        is_wind=False,
+        color=SimpleNamespace(name="BOGUS"),
+        shape=SimpleNamespace(name="FEATHER"),
+    )
+    with pytest.raises(ValueError, match="unknown tile color/shape") as excinfo:
+        AssetLoader().tile(bogus)
+    assert "BOGUS" not in str(excinfo.value)
+
+
+def test_tile_cache_hit_does_not_stat_png(display, monkeypatch):
+    loader = AssetLoader()
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    first = loader.tile(tile)
+    stats = []
+    original_is_file = Path.is_file
+
+    def record_is_file(path):
+        stats.append(path)
+        return original_is_file(path)
+
+    monkeypatch.setattr(Path, "is_file", record_is_file)
+
+    assert loader.tile(tile) is first
+    assert stats == []
+
+
 def test_asset_generation_failure_leaves_existing_artwork_unchanged(
     display, tmp_path, monkeypatch
 ):

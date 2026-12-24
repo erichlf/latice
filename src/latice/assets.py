@@ -1,6 +1,10 @@
+import re
 from pathlib import Path
 
 import pygame
+
+_SAFE_NAME = re.compile(r"[a-z0-9_]+")
+_MAX_NAME_LENGTH = 32
 
 
 class AssetLoader:
@@ -45,11 +49,18 @@ class AssetLoader:
             name = getattr(getattr(tile, attr), "name", None)
             if not isinstance(name, str) or not name:
                 raise TypeError(f"tile {attr} must have a valid name")
-            names.append(name.lower())
+            lowered = name.lower()
+            if (
+                len(lowered) > _MAX_NAME_LENGTH
+                or _SAFE_NAME.fullmatch(lowered) is None
+            ):
+                raise ValueError(f"tile {attr} name is invalid")
+            names.append(lowered)
         filename = f"tile_{names[0]}_{names[1]}.png"
-        if not (self._base_dir / filename).is_file():
-            raise ValueError(f"unknown tile color/shape: {names[0]}/{names[1]}")
-        return self._load(filename)
+        try:
+            return self._load(filename)
+        except FileNotFoundError as error:
+            raise ValueError("unknown tile color/shape") from error
 
     def sun_square(self) -> pygame.Surface:
         return self._load("sun_square.png")

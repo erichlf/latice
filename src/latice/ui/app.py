@@ -60,7 +60,7 @@ class App:
         if events is None:
             events = pygame.event.get()
 
-        active_screen = self.manager.current_screen
+        captured_screen = self.manager.current_screen
         for event in events:
             if event.type == pygame.QUIT:
                 self.running = False
@@ -71,9 +71,11 @@ class App:
                 enforced = (width, height)
                 pygame.display.set_mode(enforced, pygame.RESIZABLE)
                 self.layout = compute_layout(enforced)
-                active_screen.layout_changed(self.layout)
+                # Later events in this batch still target the captured screen,
+                # so it must hit-test against the new layout (spec §4).
+                captured_screen.layout_changed(self.layout)
                 continue
-            active_screen.handle_event(event)
+            captured_screen.handle_event(event)
 
         screen = self.manager.current_screen
         screen.update(dt)

@@ -1,4 +1,5 @@
-from dataclasses import dataclass, field
+from collections.abc import Sequence
+from dataclasses import FrozenInstanceError
 
 import pygame
 
@@ -8,27 +9,41 @@ TITLE_HEIGHT = 64
 BOARD_DIMENSION = 9
 
 
-@dataclass(frozen=True, init=False)
 class Layout:
-    window_size: tuple[int, int]
-    _content_rect: pygame.Rect = field(repr=False)
-    _title_rect: pygame.Rect = field(repr=False)
-    _board_rect: pygame.Rect = field(repr=False)
-    _panel_rect: pygame.Rect = field(repr=False)
-
     def __init__(
         self,
         window_size: tuple[int, int],
-        content_rect: pygame.Rect,
-        title_rect: pygame.Rect,
-        board_rect: pygame.Rect,
-        panel_rect: pygame.Rect,
+        content_rect: Sequence[int],
+        title_rect: Sequence[int],
+        board_rect: Sequence[int],
+        panel_rect: Sequence[int],
     ) -> None:
         object.__setattr__(self, "window_size", tuple(window_size))
         object.__setattr__(self, "_content_rect", pygame.Rect(content_rect))
         object.__setattr__(self, "_title_rect", pygame.Rect(title_rect))
         object.__setattr__(self, "_board_rect", pygame.Rect(board_rect))
         object.__setattr__(self, "_panel_rect", pygame.Rect(panel_rect))
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise FrozenInstanceError(f"cannot assign to field {name!r}")
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Layout):
+            return NotImplemented
+        return (
+            self.window_size == other.window_size
+            and self._content_rect == other._content_rect
+            and self._title_rect == other._title_rect
+            and self._board_rect == other._board_rect
+            and self._panel_rect == other._panel_rect
+        )
+
+    def __repr__(self) -> str:
+        return (
+            f"Layout({self.window_size!r}, {self._content_rect!r}, "
+            f"{self._title_rect!r}, {self._board_rect!r}, "
+            f"{self._panel_rect!r})"
+        )
 
     @property
     def content_rect(self) -> pygame.Rect:

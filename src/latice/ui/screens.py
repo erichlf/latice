@@ -394,8 +394,8 @@ class SetupScreen(Screen):
             for slot in range(1, self.player_count + 1)
         ]
         game = self.game_factory(names, self.starting_player_index, self.seed)
-        self._stop_text_input()
         self.switch_to(ScreenId.GAME, game)
+        self._stop_text_input()
 
     def _handle_key_down(self, event: pygame.event.Event) -> None:
         if event.key == pygame.K_TAB:
@@ -592,13 +592,9 @@ class GameScreen(Screen):
             if not isinstance(getattr(payload, attr, None), bool):
                 raise TypeError(f"game payload {attr} must be a bool")
         players = getattr(payload, "players", None)
-        if players is None:
-            raise TypeError("game payload must provide players")
-        try:
-            player_list = list(players)
-        except TypeError as error:
-            raise TypeError("game payload players must be iterable") from error
-        for player in player_list:
+        if not isinstance(players, Sequence):
+            raise TypeError("game payload players must be a Sequence")
+        for player in players:
             GameScreen._validate_player(player, "player")
         if not hasattr(payload, "current_player"):
             raise TypeError("game payload must provide current_player")
@@ -1068,9 +1064,6 @@ class GameScreen(Screen):
         )
         status = self._status_text()
         if status:
-            rendered = self.theme.get_font(24).render(
-                status, True, self.theme.text
-            )
             status_left = title_rect.x + title.get_width() + self.theme.gap
             status_rect = pygame.Rect(
                 status_left,
@@ -1079,12 +1072,17 @@ class GameScreen(Screen):
                 title_rect.height,
             )
             if status_rect.width > 0:
-                previous = surface.get_clip()
-                surface.set_clip(status_rect)
-                surface.blit(
-                    rendered, rendered.get_rect(midright=title_rect.midright)
-                )
-                surface.set_clip(previous)
+                font = self.theme.get_font(24)
+                fitted = self._fit_text(font, status, status_rect.width)
+                if fitted:
+                    rendered = font.render(fitted, True, self.theme.text)
+                    previous = surface.get_clip()
+                    surface.set_clip(status_rect)
+                    surface.blit(
+                        rendered,
+                        rendered.get_rect(midright=title_rect.midright),
+                    )
+                    surface.set_clip(previous)
         self._draw_board(surface, layout)
         self._draw_rack(surface, layout)
         self._draw_panel(surface, layout)
