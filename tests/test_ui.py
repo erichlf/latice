@@ -1202,7 +1202,7 @@ def _expected_title_screen(theme, layout, title_text, status_text):
 
 
 def test_game_screen_draws_header_with_left_title_and_right_turn_status():
-    screen, theme, assets, _switches = make_render_screen()
+    screen, theme, _assets, _switches = make_render_screen()
     game = Game(Board(), [make_player("Alice"), make_player("Bob")], 0)
     screen.enter(game)
     layout = compute_layout((1200, 800))
