@@ -31,6 +31,7 @@ TILE_ICONS = {
 }
 
 SAND = (0xF1, 0xE3, 0xC3)
+SLATE = (0x3F, 0x5B, 0x8A)
 NAVY = (0x1D, 0x35, 0x57)
 WIND_BACKGROUND = (0xED, 0xED, 0xED)
 WIND_ICON = (0x37, 0x47, 0x4F)
@@ -134,6 +135,12 @@ def test_marker_corners_are_opaque_sand(display):
         assert surface.get_size() == (128, 128)
         for point in ((0, 0), (127, 0), (0, 127), (127, 127)):
             assert _rgba(surface, *point) == (*SAND, 255)
+
+
+def test_moon_marker_has_crescent_silhouette(display):
+    surface = AssetLoader().moon_square()
+    assert _rgba(surface, 64, 64) == (*SAND, 255)
+    assert _rgba(surface, 40, 64) == (*SLATE, 255)
 
 
 def test_stone_corners_are_transparent(display):
