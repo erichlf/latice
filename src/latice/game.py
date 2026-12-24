@@ -5,7 +5,7 @@ from enum import Enum, auto
 from latice.board import BOARD_SIZE, Board
 from latice.player import Player
 from latice.scoring import Award, score_placement
-from latice.tiles import shuffle
+from latice.tiles import Tile, shuffle
 
 
 class EndReason(Enum):
@@ -65,6 +65,7 @@ class Game:
         self._turn_placements = 0
         self._free_moves = 0
         self._outcome: Outcome | None = None
+        self._wind_discard: list[Tile] = []
 
     @property
     def board(self) -> Board:
@@ -100,6 +101,23 @@ class Game:
             self._turn_placements == 0 or self._free_moves > 0
         )
 
+    @property
+    def wind_discard_pile(self) -> list[Tile]:
+        return list(self._wind_discard)
+
+    @property
+    def wind_buyback_cost(self) -> int:
+        return 2 if len(self._players) == 4 else 3
+
+    def can_buy_back_wind(self) -> bool:
+        player = self.current_player
+        return (
+            self._outcome is None
+            and bool(self._wind_discard)
+            and len(player.rack) < 5
+            and player.sunstones >= self.wind_buyback_cost
+        )
+
     def place_tile(
         self, index: int, pos: tuple[int, int], payment: Payment | None = None
     ) -> Award:
@@ -126,6 +144,37 @@ class Game:
         if not player.pool and not player.rack:
             self._outcome = Outcome(player, EndReason.IMMEDIATE_WIN)
         return award
+
+    def play_wind_tile(
+        self,
+        index: int,
+        source: tuple[int, int],
+        dest: tuple[int, int],
+        payment: Payment | None = None,
+    ) -> None:
+        if self._outcome is not None:
+            raise ValueError("game is over")
+        if isinstance(index, bool) or not isinstance(index, int):
+            raise TypeError("index must be an int")
+        player = self.current_player
+        if not 0 <= index < len(player.rack):
+            raise ValueError("index out of range")
+        can_shift = self._board.can_shift(source, dest)
+        if payment is not None and not isinstance(payment, Payment):
+            raise TypeError("payment must be a Payment or None")
+        tile = player.rack[index]
+        if not tile.is_wind:
+            raise ValueError("tile must be a wind tile")
+        if not can_shift:
+            raise ValueError("illegal shift")
+        self._charge_move(payment)
+        player.rack.pop(index)
+        self._wind_discard.append(tile)
+        self._board.shift(source, dest)
+        self._turn_placements += 1
+        self._free_moves += 1
+        if not player.pool and not player.rack:
+            self._outcome = Outcome(player, EndReason.IMMEDIATE_WIN)
 
     def exchange_tiles(
         self, indices: list[int] | tuple[int, ...], payment: Payment | None = None
@@ -160,6 +209,20 @@ class Game:
         player.pool.extend(exchanged)
         shuffle(player.pool, self._rng)
         self._turn_placements += 1
+
+    def buy_back_wind(self) -> None:
+        if self._outcome is not None:
+            raise ValueError("game is over")
+        if not self._wind_discard:
+            raise ValueError("discard pile is empty")
+        player = self.current_player
+        if len(player.rack) >= 5:
+            raise ValueError("rack is full")
+        cost = self.wind_buyback_cost
+        if player.sunstones < cost:
+            raise ValueError("insufficient sunstones")
+        player.sunstones -= cost
+        player.rack.append(self._wind_discard.pop())
 
     def _payment_cost(self, payment: Payment) -> tuple[str, int]:
         if payment is Payment.SUNSTONE:
@@ -214,6 +277,15 @@ class Game:
                 continue
             if any(self._board.can_place(tile, pos) for pos in empty_squares):
                 return True
+        return any(tile.is_wind for tile in player.rack) and self._has_legal_shift()
+
+    def _has_legal_shift(self) -> bool:
+        for row in range(BOARD_SIZE):
+            for col in range(BOARD_SIZE):
+                source = (row, col)
+                for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                    if self._board.can_shift(source, (row + dr, col + dc)):
+                        return True
         return False
 
     def end_turn(self) -> None:

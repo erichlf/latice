@@ -53,6 +53,7 @@ def snapshot(game):
         game.is_opening_move,
         game._free_moves,
         game._turn_placements,
+        game.wind_discard_pile,
     )
 
 
@@ -481,12 +482,55 @@ def test_has_legal_action_placement_is_true():
     assert game.has_legal_action(alice) is True
 
 
-def test_has_legal_action_wind_only_with_empty_pool_is_false():
+def test_has_legal_action_wind_only_with_empty_pool_and_legal_shift_is_true():
     board = Board()
     board.seed((4, 4), RED_BIRD)
     alice = Player("Alice", rack=[WIND_TILE])
     game = Game(board, [alice, Player("Bob")], 0)
+    assert game.board.can_shift((4, 4), (4, 5)) is True
+    assert game.has_legal_action(alice) is True
+
+
+def test_has_legal_action_wind_play_counts_for_non_current_player_without_stones_or_pool():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    bob = Player("Bob", pool=[], rack=[WIND_TILE], sunstones=0, halfstones=0)
+    game = Game(board, [Player("Alice"), bob], 0)
+    assert game.current_player is not bob
+    assert game.has_legal_action(bob) is True
+
+
+def test_has_legal_action_wind_tile_with_no_legal_shift_is_false():
+    board = Board()
+    board.seed((4, 4), WIND_TILE)
+    alice = Player("Alice", rack=[WIND_TILE])
+    game = Game(board, [alice, Player("Bob")], 0)
     assert game.has_legal_action(alice) is False
+
+
+def test_has_legal_action_wind_without_legal_shift_on_full_board_is_false():
+    board = Board()
+    for row in range(9):
+        for col in range(9):
+            board.seed((row, col), RED_BIRD)
+    alice = Player("Alice", rack=[WIND_TILE])
+    game = Game(board, [alice, Player("Bob")], 0)
+    assert game.has_legal_action(alice) is False
+
+
+def test_has_legal_action_buy_back_alone_does_not_count():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", pool=[NAVY_TURTLE], rack=[WIND_TILE, RED_TURTLE])
+    bob = Player("Bob", pool=[], rack=[], sunstones=5)
+    game = Game(board, [alice, bob], 0)
+    game.play_wind_tile(0, (4, 4), (4, 5))
+    game.end_turn()
+    assert game.current_player is bob
+    assert bob.rack == [] and bob.pool == []
+    assert game.wind_discard_pile == [WIND_TILE]
+    assert game.can_buy_back_wind() is True
+    assert game.has_legal_action(bob) is False
 
 
 def test_has_legal_action_shifts_do_not_count():
@@ -622,7 +666,7 @@ def test_forced_pass_unique_fewest_remaining_tiles_wins():
     board = Board()
     board.seed((4, 4), RED_BIRD)
     alice = Player("Alice", rack=[NAVY_TURTLE])
-    bob = Player("Bob", rack=[NAVY_TURTLE, WIND_TILE])
+    bob = Player("Bob", rack=[NAVY_TURTLE, NAVY_TURTLE])
     game = Game(board, [alice, bob], 0)
     assert game.end_turn() is None
     assert game.outcome == Outcome(alice, EndReason.FORCED_PASS)
@@ -666,7 +710,7 @@ def test_non_empty_pool_blocks_forced_pass():
 
 def test_forced_pass_runs_after_refill():
     board = Board()
-    board.seed((4, 4), RED_BIRD)
+    board.seed((4, 4), WIND_TILE)
     alice = Player("Alice", pool=[WIND_TILE], rack=[])
     bob = Player("Bob", rack=[NAVY_TURTLE])
     game = Game(board, [alice, bob], 0)
@@ -764,7 +808,7 @@ def test_forced_pass_ends_game_with_unused_grant():
     board = Board()
     board.seed((4, 4), RED_BIRD)
     alice = Player("Alice", rack=[NAVY_TURTLE])
-    bob = Player("Bob", rack=[NAVY_TURTLE, WIND_TILE])
+    bob = Player("Bob", rack=[NAVY_TURTLE, NAVY_TURTLE])
     game = Game(board, [alice, bob], 0)
     game.grant_free_move()
     game.end_turn()
@@ -786,7 +830,7 @@ def test_is_next_move_free_tracks_first_move_grants_and_game_over():
     forced_board.seed((4, 4), RED_BIRD)
     forced = Game(
         forced_board,
-        [Player("Alice", rack=[NAVY_TURTLE]), Player("Bob", rack=[NAVY_TURTLE, WIND_TILE])],
+        [Player("Alice", rack=[NAVY_TURTLE]), Player("Bob", rack=[NAVY_TURTLE, NAVY_TURTLE])],
         0,
     )
     forced.end_turn()
@@ -951,7 +995,7 @@ def test_forced_pass_clamps_sunstones_and_keeps_halfstones():
         "Alice", rack=[NAVY_TURTLE], sunstones=5, halfstones=4
     )
     bob = Player(
-        "Bob", rack=[NAVY_TURTLE, WIND_TILE], sunstones=6, halfstones=5
+        "Bob", rack=[NAVY_TURTLE, NAVY_TURTLE], sunstones=6, halfstones=5
     )
     game = Game(board, [alice, bob], 0)
     game.end_turn()
@@ -1416,6 +1460,806 @@ def test_exchange_rejects_selection_larger_than_empty_pool():
     with pytest.raises(ValueError):
         game.exchange_tiles([0])
     assert snapshot(game) == before
+
+
+def test_wind_discard_pile_starts_empty_and_returns_a_copy():
+    game = Game(Board(), make_players(), 0)
+    assert game.wind_discard_pile == []
+    returned = game.wind_discard_pile
+    returned.append(WIND_TILE)
+    assert game.wind_discard_pile == []
+
+
+@pytest.mark.parametrize(
+    ("player_count", "expected"),
+    [(2, 3), (3, 3), (4, 2)],
+)
+def test_wind_buyback_cost_by_player_count(player_count, expected):
+    players = [Player(f"P{i}") for i in range(player_count)]
+    game = Game(Board(), players, 0)
+    assert game.wind_buyback_cost == expected
+    assert isinstance(game.wind_buyback_cost, int)
+
+
+def test_wind_buyback_cost_reported_after_game_over():
+    alice = Player("Alice", pool=[], rack=[RED_BIRD])
+    game = Game(Board(), [alice, Player("Bob")], 0)
+    game.place_tile(0, (4, 4))
+    assert game.game_over is True
+    assert game.wind_buyback_cost == 3
+
+
+def test_play_wind_tile_moves_wind_to_discard_and_shifts_board_tile():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", pool=[NAVY_TURTLE], rack=[WIND_TILE])
+    game = Game(board, [alice, Player("Bob")], 0)
+
+    assert game.play_wind_tile(0, (4, 4), (4, 5)) is None
+
+    assert board.tile_at((4, 5)) is RED_BIRD
+    assert board.tile_at((4, 4)) is None
+    assert alice.rack == []
+    assert game.wind_discard_pile == [WIND_TILE]
+    assert game._turn_placements == 1
+    assert game._free_moves == 1
+    assert alice.sunstones == 0
+    assert alice.halfstones == 0
+
+
+def test_wind_play_removes_selected_wind_at_non_zero_index():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", pool=[NAVY_TURTLE], rack=[RED_TURTLE, WIND_TILE, NAVY_BIRD])
+    game = Game(board, [alice, Player("Bob")], 0)
+
+    game.play_wind_tile(1, (4, 4), (4, 5))
+
+    assert alice.rack == [RED_TURTLE, NAVY_BIRD]
+    assert game.wind_discard_pile == [WIND_TILE]
+    assert board.tile_at((4, 5)) is RED_BIRD
+
+
+@pytest.mark.parametrize("payment", [Payment.SUNSTONE, Payment.HALFSTONES])
+def test_first_move_wind_play_is_free_even_with_payment(payment):
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice", pool=[NAVY_TURTLE], rack=[WIND_TILE], sunstones=2, halfstones=2
+    )
+    game = Game(board, [alice, Player("Bob")], 0)
+
+    assert game.play_wind_tile(0, (4, 4), (4, 5), payment=payment) is None
+
+    assert alice.sunstones == 2
+    assert alice.halfstones == 2
+    assert game._free_moves == 1
+
+
+def test_wind_shift_allows_mismatched_destination():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    board.seed((4, 6), NAVY_TURTLE)
+    alice = Player("Alice", pool=[NAVY_TURTLE], rack=[WIND_TILE])
+    game = Game(board, [alice, Player("Bob")], 0)
+
+    game.play_wind_tile(0, (4, 4), (4, 5))
+
+    assert board.tile_at((4, 5)) is RED_BIRD
+    assert board.tile_at((4, 4)) is None
+    assert board.tile_at((4, 6)) is NAVY_TURTLE
+
+
+def test_wind_shift_allows_detached_destination():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    board.seed((5, 4), NAVY_TURTLE)
+    alice = Player("Alice", pool=[NAVY_TURTLE], rack=[WIND_TILE])
+    game = Game(board, [alice, Player("Bob")], 0)
+
+    game.play_wind_tile(0, (4, 4), (4, 3))
+
+    assert board.tile_at((4, 3)) is RED_BIRD
+    assert board.tile_at((5, 4)) is NAVY_TURTLE
+
+
+def test_wind_shift_can_move_a_tile_not_in_current_rack():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", pool=[NAVY_TURTLE], rack=[WIND_TILE])
+    bob = Player("Bob", rack=[RED_BIRD])
+    game = Game(board, [alice, bob], 0)
+
+    game.play_wind_tile(0, (4, 4), (5, 4))
+
+    assert board.tile_at((5, 4)) is RED_BIRD
+    assert bob.rack == [RED_BIRD]
+
+
+@pytest.mark.parametrize(
+    ("source", "dest", "tile"),
+    [
+        ((0, 1), (0, 0), RED_BIRD),
+        ((4, 3), (4, 4), RED_BIRD),
+        ((0, 0), (0, 1), RED_BIRD),
+    ],
+)
+def test_wind_shift_onto_and_off_sun_and_moon_squares_awards_no_stones(
+    source, dest, tile
+):
+    board = Board()
+    board.seed(source, tile)
+    alice = Player(
+        "Alice", pool=[NAVY_TURTLE], rack=[WIND_TILE], sunstones=2, halfstones=2
+    )
+    game = Game(board, [alice, Player("Bob")], 0)
+
+    game.play_wind_tile(0, source, dest)
+
+    assert board.tile_at(dest) is tile
+    assert board.tile_at(source) is None
+    assert alice.sunstones == 2
+    assert alice.halfstones == 2
+
+
+def test_same_tile_can_shift_again_on_later_wind_play():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", pool=[NAVY_TURTLE], rack=[WIND_TILE, WIND_TILE])
+    game = Game(board, [alice, Player("Bob")], 0)
+
+    game.play_wind_tile(0, (4, 4), (4, 5))
+    game.play_wind_tile(0, (4, 5), (4, 6))
+
+    assert board.tile_at((4, 6)) is RED_BIRD
+    assert board.tile_at((4, 4)) is None
+    assert alice.rack == []
+    assert game.wind_discard_pile == [WIND_TILE, WIND_TILE]
+    assert game._turn_placements == 2
+    assert game._free_moves == 1
+
+
+@pytest.mark.parametrize(
+    ("payment", "sunstones", "halfstones"),
+    [
+        (Payment.SUNSTONE, 2, 3),
+        (Payment.HALFSTONES, 3, 2),
+    ],
+)
+def test_paid_wind_play_deducts_payment_and_grants_free_move(
+    payment, sunstones, halfstones
+):
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice",
+        pool=[NAVY_TURTLE],
+        rack=[RED_TURTLE, WIND_TILE],
+        sunstones=sunstones,
+        halfstones=halfstones,
+    )
+    game = Game(board, [alice, Player("Bob")], 0)
+    game.place_tile(0, (4, 5))
+
+    assert game.play_wind_tile(0, (4, 4), (3, 4), payment=payment) is None
+
+    assert game._turn_placements == 2
+    assert game._free_moves == 1
+    if payment is Payment.SUNSTONE:
+        assert alice.sunstones == sunstones - 1
+        assert alice.halfstones == halfstones
+    else:
+        assert alice.sunstones == sunstones
+        assert alice.halfstones == halfstones - 2
+
+
+def test_later_wind_play_requires_payment_and_unchanged_on_failure():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice",
+        pool=[NAVY_TURTLE],
+        rack=[RED_TURTLE, WIND_TILE],
+        sunstones=2,
+        halfstones=2,
+    )
+    game = Game(board, [alice, Player("Bob")], 0)
+    game.place_tile(0, (4, 5))
+    before = snapshot(game)
+
+    with pytest.raises(ValueError):
+        game.play_wind_tile(0, (4, 4), (3, 4))
+
+    assert snapshot(game) == before
+
+
+@pytest.mark.parametrize("payment", [None, Payment.SUNSTONE, Payment.HALFSTONES])
+def test_wind_play_consuming_grant_leaves_grant_count_unchanged(payment):
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice",
+        pool=[NAVY_TURTLE],
+        rack=[RED_TURTLE, WIND_TILE],
+        sunstones=2,
+        halfstones=2,
+    )
+    game = Game(board, [alice, Player("Bob")], 0)
+    game.place_tile(0, (4, 5))
+    game.grant_free_move()
+    assert game._free_moves == 1
+
+    assert game.play_wind_tile(0, (4, 4), (3, 4), payment=payment) is None
+
+    assert game._free_moves == 1
+    assert alice.sunstones == 2
+    assert alice.halfstones == 2
+
+
+def test_placement_after_wind_play_uses_granted_free_move():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice",
+        pool=[NAVY_TURTLE],
+        rack=[WIND_TILE, RED_TURTLE],
+        sunstones=2,
+        halfstones=2,
+    )
+    game = Game(board, [alice, Player("Bob")], 0)
+
+    game.play_wind_tile(0, (4, 4), (4, 5))
+    assert alice.rack == [RED_TURTLE]
+    assert game._free_moves == 1
+
+    assert game.place_tile(0, (4, 6)) == Award(0, 0)
+    assert alice.sunstones == 2
+    assert alice.halfstones == 2
+    assert game._free_moves == 0
+    assert game._turn_placements == 2
+
+
+def test_winning_wind_play_ends_game_and_keeps_grant():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", pool=[], rack=[WIND_TILE])
+    game = Game(board, [alice, Player("Bob")], 0)
+
+    assert game.play_wind_tile(0, (4, 4), (4, 5)) is None
+
+    assert game.outcome == Outcome(alice, EndReason.IMMEDIATE_WIN)
+    assert game.game_over is True
+    assert game._free_moves == 1
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.play_wind_tile(0, (4, 5), (4, 6))
+    with pytest.raises(ValueError):
+        game.place_tile(0, (4, 6))
+    assert snapshot(game) == before
+
+
+def _wind_validation_game(**alice_kwargs):
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    defaults = {
+        "pool": [NAVY_TURTLE],
+        "rack": [WIND_TILE, RED_TURTLE],
+        "sunstones": 2,
+        "halfstones": 2,
+    }
+    defaults.update(alice_kwargs)
+    alice = Player("Alice", **defaults)
+    return Game(board, [alice, Player("Bob")], 0)
+
+
+def test_play_wind_tile_rejects_game_over_before_other_validation():
+    alice = Player("Alice", pool=[], rack=[RED_BIRD])
+    game = Game(Board(), [alice, Player("Bob")], 0)
+    game.place_tile(0, (4, 4))
+    assert game.game_over is True
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.play_wind_tile("bad", None, None, payment="bad")
+    with pytest.raises(ValueError):
+        game.play_wind_tile(0, (4, 4), (4, 5))
+    assert snapshot(game) == before
+
+
+@pytest.mark.parametrize("index", [True, False, 1.0, "0", None])
+def test_play_wind_tile_rejects_non_int_or_bool_index(index):
+    game = _wind_validation_game()
+    before = snapshot(game)
+    with pytest.raises(TypeError):
+        game.play_wind_tile(index, (4, 4), (4, 5))
+    assert snapshot(game) == before
+
+
+@pytest.mark.parametrize("index", [-1, 2, 10])
+def test_play_wind_tile_rejects_out_of_range_index(index):
+    game = _wind_validation_game()
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.play_wind_tile(index, (4, 4), (4, 5))
+    assert snapshot(game) == before
+
+
+@pytest.mark.parametrize(
+    ("source", "dest"),
+    [
+        (None, (4, 5)),
+        ((4, 4), None),
+        ((4,), (4, 5)),
+        ((4, 4), (4, 5, 6)),
+        ([4, 4], (4, 5)),
+        ((4, "4"), (4, 5)),
+        ((True, 4), (4, 5)),
+        ((4.0, 4), (4, 5)),
+        ((4, 4), (4, "5")),
+    ],
+)
+def test_play_wind_tile_rejects_malformed_positions(source, dest):
+    game = _wind_validation_game()
+    before = snapshot(game)
+    with pytest.raises(TypeError):
+        game.play_wind_tile(0, source, dest)
+    assert snapshot(game) == before
+
+
+@pytest.mark.parametrize("payment", ["sunstone", 1, object()])
+def test_play_wind_tile_rejects_bad_payment_type_before_tile_and_shift(payment):
+    game = _wind_validation_game(rack=[RED_TURTLE, WIND_TILE])
+    before = snapshot(game)
+    with pytest.raises(TypeError):
+        game.play_wind_tile(0, (8, 8), (0, 0), payment=payment)
+    assert snapshot(game) == before
+
+
+def test_play_wind_tile_rejects_out_of_range_index_before_position_validation():
+    game = _wind_validation_game()
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.play_wind_tile(5, None, None, payment="bad")
+    assert snapshot(game) == before
+
+
+def test_play_wind_tile_rejects_malformed_positions_before_tile_type():
+    game = _wind_validation_game(rack=[RED_TURTLE])
+    before = snapshot(game)
+    with pytest.raises(TypeError):
+        game.play_wind_tile(0, None, None)
+    assert snapshot(game) == before
+
+
+def test_play_wind_tile_rejects_non_wind_board_source_tile():
+    board = Board()
+    board.seed((4, 4), WIND_TILE)
+    alice = Player("Alice", pool=[NAVY_TURTLE], rack=[WIND_TILE])
+    game = Game(board, [alice, Player("Bob")], 0)
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.play_wind_tile(0, (4, 4), (4, 5))
+    assert snapshot(game) == before
+
+
+def test_play_wind_tile_rejects_non_wind_tile():
+    game = _wind_validation_game()
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.play_wind_tile(1, (4, 4), (4, 5))
+    assert snapshot(game) == before
+
+
+def test_play_wind_tile_rejects_empty_board():
+    board = Board()
+    game = Game(board, [Player("Alice", rack=[WIND_TILE]), Player("Bob")], 0)
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.play_wind_tile(0, (4, 4), (4, 5))
+    assert snapshot(game) == before
+
+
+@pytest.mark.parametrize(
+    ("source", "dest"),
+    [
+        ((4, 4), (4, 4)),
+        ((4, 4), (4, 6)),
+        ((4, 4), (5, 5)),
+        ((4, 5), (4, 4)),
+        ((4, 4), (4, 9)),
+        ((4, 4), (-1, 4)),
+        ((3, 3), (3, 4)),
+    ],
+)
+def test_play_wind_tile_rejects_illegal_shift(source, dest):
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    board.seed((4, 5), NAVY_BIRD)
+    alice = Player("Alice", pool=[NAVY_TURTLE], rack=[WIND_TILE])
+    game = Game(board, [alice, Player("Bob")], 0)
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.play_wind_tile(0, source, dest)
+    assert snapshot(game) == before
+
+
+@pytest.mark.parametrize(
+    ("payment", "sunstones", "halfstones"),
+    [
+        (Payment.SUNSTONE, 0, 2),
+        (Payment.HALFSTONES, 2, 1),
+    ],
+)
+def test_play_wind_tile_rejects_unaffordable_payment_unchanged(
+    payment, sunstones, halfstones
+):
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice",
+        pool=[NAVY_TURTLE],
+        rack=[RED_TURTLE, WIND_TILE],
+        sunstones=sunstones,
+        halfstones=halfstones,
+    )
+    game = Game(board, [alice, Player("Bob")], 0)
+    game.place_tile(0, (4, 5))
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.play_wind_tile(0, (4, 4), (3, 4), payment=payment)
+    assert snapshot(game) == before
+
+
+def _wind_played_game(
+    player_count=2, *, sunstones=3, halfstones=0, rack=None, pool=None
+):
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice",
+        pool=list(pool) if pool is not None else [NAVY_TURTLE],
+        rack=list(rack) if rack is not None else [WIND_TILE],
+        sunstones=sunstones,
+        halfstones=halfstones,
+    )
+    others = [Player(f"P{i}", rack=[RED_TURTLE]) for i in range(1, player_count)]
+    game = Game(board, [alice, *others], 0)
+    assert game.play_wind_tile(0, (4, 4), (4, 5)) is None
+    return game
+
+
+def _bob_before_first_move_game(*, sunstones=3, bob_rack=None, bob_pool=None):
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", pool=[NAVY_TURTLE], rack=[WIND_TILE, RED_TURTLE])
+    bob = Player(
+        "Bob",
+        pool=list(bob_pool) if bob_pool is not None else [],
+        rack=list(bob_rack) if bob_rack is not None else [RED_TURTLE],
+        sunstones=sunstones,
+    )
+    game = Game(board, [alice, bob], 0)
+    assert game.play_wind_tile(0, (4, 4), (4, 5)) is None
+    game.end_turn()
+    assert game.current_player is bob
+    return game
+
+
+def test_can_buy_back_wind_true_when_conditions_met():
+    game = _wind_played_game(sunstones=3)
+    assert game.game_over is False
+    assert game.wind_discard_pile == [WIND_TILE]
+    assert len(game.current_player.rack) < 5
+    assert game.current_player.sunstones == 3
+    assert game.can_buy_back_wind() is True
+
+
+def test_can_buy_back_wind_false_when_game_over():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", pool=[], rack=[WIND_TILE], sunstones=3)
+    game = Game(board, [alice, Player("Bob")], 0)
+    game.play_wind_tile(0, (4, 4), (4, 5))
+    assert game.game_over is True
+    assert game.wind_discard_pile == [WIND_TILE]
+    assert len(alice.rack) < 5
+    assert alice.sunstones == 3
+    assert game.can_buy_back_wind() is False
+
+
+def test_can_buy_back_wind_false_when_discard_pile_empty():
+    alice = Player("Alice", pool=[NAVY_TURTLE], rack=[RED_TURTLE], sunstones=3)
+    game = Game(Board(), [alice, Player("Bob")], 0)
+    assert game.wind_discard_pile == []
+    assert game.can_buy_back_wind() is False
+
+
+def test_can_buy_back_wind_false_when_rack_is_full():
+    game = _bob_before_first_move_game(
+        sunstones=3, bob_rack=[RED_TURTLE] * 5, bob_pool=[]
+    )
+    assert game.wind_discard_pile == [WIND_TILE]
+    assert len(game.current_player.rack) == 5
+    assert game.current_player.sunstones == 3
+    assert game.can_buy_back_wind() is False
+
+
+def test_can_buy_back_wind_false_when_sunstones_insufficient():
+    game = _wind_played_game(sunstones=2)
+    assert game.wind_discard_pile == [WIND_TILE]
+    assert len(game.current_player.rack) < 5
+    assert game.current_player.sunstones == 2
+    assert game.can_buy_back_wind() is False
+
+
+@pytest.mark.parametrize(
+    ("player_count", "sunstones", "expected"),
+    [(2, 3, True), (2, 2, False), (3, 3, True), (3, 2, False), (4, 2, True), (4, 1, False)],
+)
+def test_can_buy_back_wind_uses_player_count_cost(player_count, sunstones, expected):
+    game = _wind_played_game(player_count=player_count, sunstones=sunstones)
+    assert game.can_buy_back_wind() is expected
+
+
+@pytest.mark.parametrize(
+    ("player_count", "expected_cost"),
+    [(2, 3), (3, 3), (4, 2)],
+)
+def test_buy_back_wind_deducts_cost_and_appends_tile(player_count, expected_cost):
+    game = _wind_played_game(
+        player_count=player_count,
+        sunstones=5,
+        halfstones=4,
+        rack=[WIND_TILE, RED_TURTLE],
+    )
+    alice = game.current_player
+    assert alice.rack == [RED_TURTLE]
+
+    assert game.buy_back_wind() is None
+
+    assert alice.sunstones == 5 - expected_cost
+    assert alice.halfstones == 4
+    assert alice.rack == [RED_TURTLE, WIND_TILE]
+    assert game.wind_discard_pile == []
+
+
+def test_buy_back_before_first_move_leaves_turn_untouched():
+    game = _bob_before_first_move_game(
+        sunstones=5, bob_rack=[RED_TURTLE], bob_pool=[]
+    )
+    bob = game.current_player
+    assert bob.sunstones == 3
+    before_placements = game._turn_placements
+    before_free = game._free_moves
+    assert before_placements == 0
+    assert game.is_next_move_free is True
+
+    assert game.buy_back_wind() is None
+
+    assert bob.rack == [RED_TURTLE, WIND_TILE]
+    assert game.wind_discard_pile == []
+    assert bob.sunstones == 0
+    assert game._turn_placements == before_placements
+    assert game._free_moves == before_free
+    assert game.is_next_move_free is True
+
+
+def test_buy_back_between_moves_and_bought_tile_played_later_in_turn():
+    game = _wind_played_game(
+        sunstones=3, rack=[WIND_TILE, RED_TURTLE], pool=[NAVY_TURTLE]
+    )
+    alice = game.current_player
+    assert alice.rack == [RED_TURTLE]
+    assert game.is_next_move_free is True
+
+    assert game.buy_back_wind() is None
+    assert alice.rack == [RED_TURTLE, WIND_TILE]
+    assert alice.sunstones == 0
+    assert game.is_next_move_free is True
+    assert game._turn_placements == 1
+
+    assert game.place_tile(0, (4, 6)) == Award(0, 0)
+    assert alice.sunstones == 0
+    assert game._free_moves == 0
+    assert game._turn_placements == 2
+    assert game.is_next_move_free is False
+
+
+def test_buy_back_can_repeat_in_one_turn():
+    game = _wind_played_game(
+        sunstones=6, rack=[WIND_TILE, WIND_TILE], pool=[NAVY_TURTLE]
+    )
+    alice = game.current_player
+    assert game.play_wind_tile(0, (4, 5), (4, 6)) is None
+    assert game.wind_discard_pile == [WIND_TILE, WIND_TILE]
+    assert game._turn_placements == 2
+    assert game._free_moves == 1
+
+    assert game.buy_back_wind() is None
+    assert game.buy_back_wind() is None
+
+    assert alice.sunstones == 0
+    assert alice.rack == [WIND_TILE, WIND_TILE]
+    assert game.wind_discard_pile == []
+    assert game._turn_placements == 2
+    assert game._free_moves == 1
+
+
+def test_buy_back_does_not_consume_or_add_granted_free_move():
+    game = _wind_played_game(sunstones=3)
+    assert game._free_moves == 1
+    assert game.is_next_move_free is True
+
+    assert game.buy_back_wind() is None
+
+    assert game._free_moves == 1
+    assert game.is_next_move_free is True
+    assert game._turn_placements == 1
+
+
+def test_buy_back_after_move_keeps_is_next_move_free_false():
+    game = _wind_played_game(
+        sunstones=3, rack=[WIND_TILE, RED_TURTLE], pool=[NAVY_TURTLE]
+    )
+    alice = game.current_player
+    assert game.place_tile(0, (4, 6)) == Award(0, 0)
+    assert game._free_moves == 0
+    assert game._turn_placements == 2
+    assert game.is_next_move_free is False
+    assert game.wind_discard_pile == [WIND_TILE]
+
+    assert game.buy_back_wind() is None
+
+    assert game._free_moves == 0
+    assert game._turn_placements == 2
+    assert game.is_next_move_free is False
+    assert alice.rack == [WIND_TILE]
+
+
+def test_bought_wind_tile_can_be_played_immediately():
+    game = _wind_played_game(sunstones=3)
+    alice = game.current_player
+    assert game.buy_back_wind() is None
+    assert alice.rack == [WIND_TILE]
+    assert game.wind_discard_pile == []
+
+    assert game.play_wind_tile(0, (4, 5), (4, 6)) is None
+
+    assert game.board.tile_at((4, 6)) is RED_BIRD
+    assert alice.rack == []
+    assert game.wind_discard_pile == [WIND_TILE]
+    assert game._turn_placements == 2
+    assert game._free_moves == 1
+
+
+def test_bought_wind_tile_saved_across_turn_end_counts_toward_refill_limit():
+    game = _wind_played_game(
+        sunstones=3,
+        rack=[WIND_TILE, RED_TURTLE, NAVY_BIRD, RED_BIRD, NAVY_TURTLE],
+        pool=[NAVY_TURTLE],
+    )
+    alice = game.current_player
+    assert game.buy_back_wind() is None
+    alice_pool_before = list(alice.pool)
+    assert alice.rack == [RED_TURTLE, NAVY_BIRD, RED_BIRD, NAVY_TURTLE, WIND_TILE]
+    assert len(alice.rack) == 5
+
+    game.end_turn()
+
+    assert alice.rack == [RED_TURTLE, NAVY_BIRD, RED_BIRD, NAVY_TURTLE, WIND_TILE]
+    assert alice.pool == alice_pool_before
+    assert WIND_TILE in alice.rack
+
+
+def test_buy_back_rejects_game_over():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", pool=[], rack=[WIND_TILE], sunstones=3)
+    game = Game(board, [alice, Player("Bob")], 0)
+    game.play_wind_tile(0, (4, 4), (4, 5))
+    assert game.game_over is True
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.buy_back_wind()
+    assert snapshot(game) == before
+
+
+def test_buy_back_rejects_empty_discard_pile_unchanged():
+    alice = Player("Alice", pool=[NAVY_TURTLE], rack=[RED_TURTLE], sunstones=3)
+    game = Game(Board(), [alice, Player("Bob")], 0)
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.buy_back_wind()
+    assert snapshot(game) == before
+
+
+def test_buy_back_rejects_full_rack_unchanged():
+    game = _bob_before_first_move_game(
+        sunstones=3, bob_rack=[RED_TURTLE] * 5, bob_pool=[]
+    )
+    bob = game.current_player
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.buy_back_wind()
+    assert snapshot(game) == before
+    assert len(bob.rack) == 5
+    assert bob.sunstones == 3
+    assert game.wind_discard_pile == [WIND_TILE]
+
+
+@pytest.mark.parametrize("player_count,cost", [(2, 3), (3, 3), (4, 2)])
+def test_buy_back_rejects_insufficient_sunstones_unchanged(player_count, cost):
+    game = _wind_played_game(
+        player_count=player_count, sunstones=cost - 1, halfstones=10
+    )
+    alice = game.current_player
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.buy_back_wind()
+    assert snapshot(game) == before
+    assert alice.sunstones == cost - 1
+    assert alice.halfstones == 10
+    assert game.wind_discard_pile == [WIND_TILE]
+
+
+def test_buy_back_uses_sunstones_only_not_halfstones():
+    game = _wind_played_game(sunstones=2, halfstones=10)
+    alice = game.current_player
+    before = snapshot(game)
+    with pytest.raises(ValueError):
+        game.buy_back_wind()
+    assert snapshot(game) == before
+    assert alice.sunstones == 2
+    assert alice.halfstones == 10
+    assert game.wind_discard_pile == [WIND_TILE]
+
+
+def test_mid_turn_sunstones_above_three_spent_on_buy_back_before_clamp():
+    game = _wind_played_game(sunstones=5, halfstones=0)
+    alice = game.current_player
+    assert game.buy_back_wind() is None
+    assert alice.sunstones == 2
+    assert game.wind_discard_pile == []
+
+    game.end_turn()
+
+    assert alice.sunstones == 2
+
+
+def test_clamped_sunstones_after_turn_end_spent_on_one_buy_back():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice", pool=[NAVY_TURTLE], rack=[WIND_TILE, RED_TURTLE], sunstones=5
+    )
+    bob = Player("Bob", rack=[RED_TURTLE], sunstones=5)
+    game = Game(board, [alice, bob], 0)
+    game.play_wind_tile(0, (4, 4), (4, 5))
+    game.end_turn()
+    assert game.current_player is bob
+    assert bob.sunstones == 3
+    assert game.buy_back_wind() is None
+    assert bob.sunstones == 0
+    assert bob.rack == [RED_TURTLE, WIND_TILE]
+    before_attempt = snapshot(game)
+    with pytest.raises(ValueError):
+        game.buy_back_wind()
+    assert snapshot(game) == before_attempt
+
+
+def test_four_player_clamped_sunstones_leaves_one_after_buy_back():
+    game = _wind_played_game(player_count=4, sunstones=5, rack=[WIND_TILE])
+    game.players[1].sunstones = 5
+    game.end_turn()
+    player = game.current_player
+    assert player is game.players[1]
+    assert player.sunstones == 3
+    assert game.wind_discard_pile == [WIND_TILE]
+
+    assert game.buy_back_wind() is None
+
+    assert player.sunstones == 1
+    assert player.rack == [RED_TURTLE, WIND_TILE]
+    assert game.wind_discard_pile == []
 
 
 def test_exchange_raises_game_over_before_other_validation():
