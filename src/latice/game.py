@@ -126,18 +126,14 @@ class Game:
         if isinstance(index, bool) or not isinstance(index, int):
             raise TypeError("index must be an int")
         player = self.current_player
-        if not 0 <= index < len(player.rack):
-            raise ValueError("index out of range")
-        tile = player.rack[index]
-        can_place = self._board.can_place(tile, pos)
+        tile, can_place = self._placement_tile(player, index, pos)
         if payment is not None and not isinstance(payment, Payment):
             raise TypeError("payment must be a Payment or None")
         if not can_place:
             raise ValueError("illegal placement")
         plan = self._validate_move_payment(payment)
-        if not (0 <= index < len(player.rack)) or player.rack[index] is not tile:
-            raise ValueError("index out of range")
-        if not self._board.can_place(tile, pos):
+        _, can_place = self._placement_tile(player, index, pos, tile)
+        if not can_place:
             raise ValueError("illegal placement")
         self._apply_move_payment(plan)
         player.rack.pop(index)
@@ -162,22 +158,18 @@ class Game:
         if isinstance(index, bool) or not isinstance(index, int):
             raise TypeError("index must be an int")
         player = self.current_player
-        if not 0 <= index < len(player.rack):
-            raise ValueError("index out of range")
-        can_shift = self._board.can_shift(source, dest)
+        tile, can_shift = self._wind_tile_shift(player, index, source, dest)
         if payment is not None and not isinstance(payment, Payment):
             raise TypeError("payment must be a Payment or None")
-        tile = player.rack[index]
         if not tile.is_wind:
             raise ValueError("tile must be a wind tile")
         if not can_shift:
             raise ValueError("illegal shift")
         plan = self._validate_move_payment(payment)
-        if not (0 <= index < len(player.rack)) or player.rack[index] is not tile:
-            raise ValueError("index out of range")
+        _, can_shift = self._wind_tile_shift(player, index, source, dest, tile)
         if not tile.is_wind:
             raise ValueError("tile must be a wind tile")
-        if not self._board.can_shift(source, dest):
+        if not can_shift:
             raise ValueError("illegal shift")
         self._apply_move_payment(plan)
         player.rack.pop(index)
@@ -239,6 +231,38 @@ class Game:
             raise ValueError("insufficient sunstones")
         player.sunstones -= cost
         player.rack.append(self._wind_discard.pop())
+
+    def _placement_tile(
+        self,
+        player: Player,
+        index: int,
+        pos: tuple[int, int],
+        tile: Tile | None = None,
+    ) -> tuple[Tile, bool]:
+        if not (0 <= index < len(player.rack)) or (
+            tile is not None and player.rack[index] is not tile
+        ):
+            raise ValueError("index out of range")
+        if tile is None:
+            tile = player.rack[index]
+        return tile, self._board.can_place(tile, pos)
+
+    def _wind_tile_shift(
+        self,
+        player: Player,
+        index: int,
+        source: tuple[int, int],
+        dest: tuple[int, int],
+        tile: Tile | None = None,
+    ) -> tuple[Tile, bool]:
+        if not (0 <= index < len(player.rack)) or (
+            tile is not None and player.rack[index] is not tile
+        ):
+            raise ValueError("index out of range")
+        can_shift = self._board.can_shift(source, dest)
+        if tile is None:
+            tile = player.rack[index]
+        return tile, can_shift
 
     def _payment_cost(self, payment: Payment) -> tuple[str, int]:
         if payment is Payment.SUNSTONE:
