@@ -154,8 +154,8 @@ def test_placement_requires_every_occupied_neighbor_to_match():
 def test_placement_ignores_diagonal_and_empty_neighbors():
     board = Board()
     board.seed((0, 0), NAVY_TURTLE)
-    board.seed((0, 1), RED_BIRD)
-    assert board.can_place(RED_TURTLE, (1, 1)) is True
+    board.seed((0, 1), RED_TURTLE)
+    assert board.can_place(RED_BIRD, (1, 1)) is True
     empty_board = Board()
     empty_board.seed((0, 0), RED_BIRD)
     assert empty_board.can_place(RED_BIRD, (1, 1)) is False
