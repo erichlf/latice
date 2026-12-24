@@ -5,7 +5,7 @@ import pygame
 from latice.assets import AssetLoader
 from latice.ui.layout import compute_layout
 from latice.ui.manager import ScreenId, ScreenManager
-from latice.ui.screens import GameScreen, ResultScreen, SetupScreen
+from latice.ui.screens import GameFactory, GameScreen, ResultScreen, SetupScreen
 from latice.ui.theme import Theme
 
 WINDOW_SIZE = (1200, 800)
@@ -13,7 +13,11 @@ MIN_WINDOW_SIZE = (800, 600)
 
 
 class App:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        game_factory: GameFactory | None = None,
+        seed: int | None = None,
+    ) -> None:
         pygame.init()
         pygame.font.init()
         pygame.display.set_mode(WINDOW_SIZE, pygame.RESIZABLE)
@@ -29,7 +33,11 @@ class App:
 
         screens = {
             ScreenId.SETUP: SetupScreen(
-                self.theme, self.assets, self.manager.switch_to
+                self.theme,
+                self.assets,
+                self.manager.switch_to,
+                game_factory=game_factory,
+                seed=seed,
             ),
             ScreenId.GAME: GameScreen(
                 self.theme, self.assets, self.manager.switch_to
@@ -79,8 +87,10 @@ class App:
             pygame.quit()
 
 
-def main() -> None:
-    app = App()
+def main(
+    game_factory: GameFactory | None = None, seed: int | None = None
+) -> None:
+    app = App(game_factory=game_factory, seed=seed)
     if os.environ.get("SDL_VIDEODRIVER") == "dummy":
         return
     app.run()
