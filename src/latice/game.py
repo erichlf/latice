@@ -309,14 +309,12 @@ class Game:
             return True
         if sim_rack and sim_pool:
             return True
-        if (
+        return (
             player.sunstones >= self.wind_buyback_cost
             and len(sim_rack) < 5
             and bool(self._wind_discard)
             and self._has_legal_shift()
-        ):
-            return True
-        return False
+        )
 
     def _has_legal_shift(self) -> bool:
         for row in range(BOARD_SIZE):
