@@ -215,11 +215,9 @@ def test_base_screen_defaults_are_noops():
 
 
 def test_placeholder_enter_cycles_on_return_only():
-    next_id = ScreenId.SETUP
-    screen_cls = ResultScreen
     switches = []
     assets = object()
-    screen = screen_cls(Theme(), assets, switches.append)
+    screen = ResultScreen(Theme(), assets, switches.append)
 
     assert screen.assets is assets
     screen.enter({"ignored": True})
@@ -229,7 +227,7 @@ def test_placeholder_enter_cycles_on_return_only():
     assert switches == []
 
     screen.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN))
-    assert switches == [next_id]
+    assert switches == [ScreenId.SETUP]
 
 
 @pytest.mark.parametrize(
@@ -1210,6 +1208,16 @@ def _expected_title_screen(theme, layout, title_text, status_text):
     return expected
 
 
+def assert_status_text(surface, theme, layout, status_text):
+    expected = _expected_title_screen(theme, layout, "Game", status_text)
+    title = layout.title_rect
+    right = pygame.Rect(title.right - 300, title.y, 300, title.height)
+    assert (
+        surface.subsurface(right).get_buffer().raw
+        == expected.subsurface(right).get_buffer().raw
+    )
+
+
 def test_game_screen_draws_header_with_left_title_and_right_turn_status():
     screen, theme, _assets, _switches = make_render_screen()
     game = Game(Board(), [make_player("Alice"), make_player("Bob")], 0)
@@ -1224,15 +1232,11 @@ def test_game_screen_draws_header_with_left_title_and_right_turn_status():
     expected = _expected_title_screen(theme, layout, "Game", "Alice's turn")
     title = layout.title_rect
     left = pygame.Rect(title.x, title.y, 300, title.height)
-    right = pygame.Rect(title.right - 300, title.y, 300, title.height)
     assert (
         surface.subsurface(left).get_buffer().raw
         == expected.subsurface(left).get_buffer().raw
     )
-    assert (
-        surface.subsurface(right).get_buffer().raw
-        == expected.subsurface(right).get_buffer().raw
-    )
+    assert_status_text(surface, theme, layout, "Alice's turn")
 
 
 @pytest.mark.parametrize(
@@ -1436,6 +1440,36 @@ def expected_button_surface(label_text, theme, size):
     return surface
 
 
+def assert_buttons_drawn(surface, theme, layout):
+    for label_text, button in zip(
+        BUTTON_LABELS, button_rects(layout, theme)
+    ):
+        expected = expected_button_surface(label_text, theme, button.size)
+        assert pygame.image.tobytes(
+            surface.subsurface(button), "RGB"
+        ) == pygame.image.tobytes(expected, "RGB")
+
+
+def assert_accent_blocks(surface, blocks, theme, accent_index=None):
+    for index, block in enumerate(blocks):
+        corners = [
+            block.topleft,
+            (block.right - 1, block.top),
+            (block.left, block.bottom - 1),
+            (block.right - 1, block.bottom - 1),
+        ]
+        if index == accent_index:
+            assert all(
+                surface.get_at(point)[:3] == theme.accent
+                for point in corners
+            )
+        else:
+            assert all(
+                surface.get_at(point)[:3] != theme.accent
+                for point in corners
+            )
+
+
 def expected_player_block(player, font, theme, assets, width, height):
     block = pygame.Surface((width, height))
     block.fill(theme.background)
@@ -1554,22 +1588,7 @@ def test_game_screen_draws_panel_blocks_for_players(size, player_count):
         ) == pygame.image.tobytes(
             expected.subsurface(expected_inner), "RGB"
         )
-        corners = [
-            block.topleft,
-            (block.right - 1, block.top),
-            (block.left, block.bottom - 1),
-            (block.right - 1, block.bottom - 1),
-        ]
-        if index == 0:
-            assert all(
-                surface.get_at(point)[:3] == theme.accent
-                for point in corners
-            )
-        else:
-            assert all(
-                surface.get_at(point)[:3] != theme.accent
-                for point in corners
-            )
+    assert_accent_blocks(surface, blocks, theme, accent_index=0)
     buttons = button_rects(layout, theme)
     assert blocks[-1].bottom <= buttons[0].top - theme.gap
 
@@ -1625,13 +1644,7 @@ def test_game_screen_draws_disabled_buttons_in_bottom_stack(size):
 
     screen.draw(surface, layout)
 
-    for label_text, button in zip(
-        BUTTON_LABELS, button_rects(layout, theme)
-    ):
-        expected = expected_button_surface(label_text, theme, button.size)
-        assert pygame.image.tobytes(
-            surface.subsurface(button), "RGB"
-        ) == pygame.image.tobytes(expected, "RGB")
+    assert_buttons_drawn(surface, theme, layout)
 
 
 class OutcomeNoneGame:
@@ -1653,30 +1666,10 @@ def test_game_screen_game_over_without_winner_draws_game_over_status_and_no_acce
 
     screen.draw(surface, layout)
 
-    expected = _expected_title_screen(theme, layout, "Game", "Game over")
-    title = layout.title_rect
-    right = pygame.Rect(title.right - 300, title.y, 300, title.height)
-    assert (
-        surface.subsurface(right).get_buffer().raw
-        == expected.subsurface(right).get_buffer().raw
-    )
+    assert_status_text(surface, theme, layout, "Game over")
     blocks = player_block_rects(layout, theme, 3, 24)
-    accent = theme.accent
-    for block in blocks:
-        for point in (
-            block.topleft,
-            (block.right - 1, block.top),
-            (block.left, block.bottom - 1),
-            (block.right - 1, block.bottom - 1),
-        ):
-            assert surface.get_at(point)[:3] != accent
-    for label_text, button in zip(
-        BUTTON_LABELS, button_rects(layout, theme)
-    ):
-        expected_button = expected_button_surface(label_text, theme, button.size)
-        assert pygame.image.tobytes(
-            surface.subsurface(button), "RGB"
-        ) == pygame.image.tobytes(expected_button, "RGB")
+    assert_accent_blocks(surface, blocks, theme)
+    assert_buttons_drawn(surface, theme, layout)
 
 
 def test_game_screen_game_over_with_missing_outcome_draws_game_over_status():
@@ -1689,16 +1682,9 @@ def test_game_screen_game_over_with_missing_outcome_draws_game_over_status():
 
     screen.draw(surface, layout)
 
-    expected = _expected_title_screen(theme, layout, "Game", "Game over")
-    title = layout.title_rect
-    right = pygame.Rect(title.right - 300, title.y, 300, title.height)
-    assert (
-        surface.subsurface(right).get_buffer().raw
-        == expected.subsurface(right).get_buffer().raw
-    )
+    assert_status_text(surface, theme, layout, "Game over")
     blocks = player_block_rects(layout, theme, 2, 24)
-    for block in blocks:
-        assert surface.get_at(block.topleft)[:3] != theme.accent
+    assert_accent_blocks(surface, blocks, theme)
 
 
 def test_game_screen_game_over_winner_status_accent_and_rack_and_buttons():
@@ -1722,35 +1708,9 @@ def test_game_screen_game_over_winner_status_accent_and_rack_and_buttons():
 
     screen.draw(surface, layout)
 
-    expected = _expected_title_screen(theme, layout, "Game", "Bob wins")
-    title = layout.title_rect
-    right = pygame.Rect(title.right - 300, title.y, 300, title.height)
-    assert (
-        surface.subsurface(right).get_buffer().raw
-        == expected.subsurface(right).get_buffer().raw
-    )
+    assert_status_text(surface, theme, layout, "Bob wins")
     blocks = player_block_rects(layout, theme, 3, 24)
-    corners = [
-        [
-            block.topleft,
-            (block.right - 1, block.top),
-            (block.left, block.bottom - 1),
-            (block.right - 1, block.bottom - 1),
-        ]
-        for block in blocks
-    ]
-    assert all(
-        surface.get_at(point)[:3] == theme.accent
-        for point in corners[1]
-    )
-    assert all(
-        surface.get_at(point)[:3] != theme.accent
-        for point in corners[0]
-    )
-    assert all(
-        surface.get_at(point)[:3] != theme.accent
-        for point in corners[2]
-    )
+    assert_accent_blocks(surface, blocks, theme, accent_index=1)
     slots = rack_slots(layout, theme.gap)
     assert surface.get_at(slots[0].center)[:3] == scaled_center(
         assets.tile(players[0].rack[0]), slots[0], theme.background
@@ -1759,13 +1719,7 @@ def test_game_screen_game_over_winner_status_accent_and_rack_and_buttons():
     assert surface.get_at(cell.center)[:3] == scaled_center(
         assets.tile(Tile(Color.RED, Shape.FLOWER)), cell, theme.background
     )
-    for label_text, button in zip(
-        BUTTON_LABELS, button_rects(layout, theme)
-    ):
-        expected_button = expected_button_surface(label_text, theme, button.size)
-        assert pygame.image.tobytes(
-            surface.subsurface(button), "RGB"
-        ) == pygame.image.tobytes(expected_button, "RGB")
+    assert_buttons_drawn(surface, theme, layout)
 
 
 def test_game_screen_game_over_winner_not_in_players_has_no_accent():
@@ -1781,16 +1735,9 @@ def test_game_screen_game_over_winner_not_in_players_has_no_accent():
 
     screen.draw(surface, layout)
 
-    expected = _expected_title_screen(theme, layout, "Game", "Zoe wins")
-    title = layout.title_rect
-    right = pygame.Rect(title.right - 300, title.y, 300, title.height)
-    assert (
-        surface.subsurface(right).get_buffer().raw
-        == expected.subsurface(right).get_buffer().raw
-    )
+    assert_status_text(surface, theme, layout, "Zoe wins")
     blocks = player_block_rects(layout, theme, 2, 24)
-    for block in blocks:
-        assert surface.get_at(block.topleft)[:3] != theme.accent
+    assert_accent_blocks(surface, blocks, theme)
 
 
 @pytest.mark.parametrize(
@@ -1833,11 +1780,7 @@ def test_game_screen_draws_no_game_state(size):
         theme.text
     )
     buttons = button_rects(layout, theme)
-    for label_text, button in zip(BUTTON_LABELS, buttons):
-        expected_button = expected_button_surface(label_text, theme, button.size)
-        assert pygame.image.tobytes(
-            surface.subsurface(button), "RGB"
-        ) == pygame.image.tobytes(expected_button, "RGB")
+    assert_buttons_drawn(surface, theme, layout)
     blank = pygame.Rect(
         panel.x + theme.gap,
         panel.y + 2,

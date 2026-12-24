@@ -35,6 +35,12 @@ PANEL_FONT_SIZES = (24, 22, 20, 18, 16, 14, 12, 10)
 BUTTON_LABELS = ("Place", "Exchange", "Wind", "Pass")
 BUTTON_HEIGHT = 40
 BUTTON_STACK_HEIGHT = 208
+BOARD_DIMENSION = 9
+RACK_SLOT_COUNT = 5
+PLAYER_BLOCK_LINES = 4
+STONE_LINE_INDEX = PLAYER_BLOCK_LINES - 1
+# Copies SUN_SQUARES and MOON_SQUARE from latice.board. Keep in sync:
+# UI modules intentionally do not import rules modules.
 LOCAL_MOON_SQUARE = (4, 4)
 LOCAL_SUN_SQUARES = frozenset(
     {
@@ -114,6 +120,23 @@ class Screen:
 
     def draw(self, surface: pygame.Surface, layout: Layout) -> None:
         return None
+
+    @staticmethod
+    def _blit_text(
+        surface: pygame.Surface,
+        font: pygame.font.Font,
+        text: str,
+        color: tuple[int, int, int],
+        rect: pygame.Rect,
+    ) -> None:
+        previous = surface.get_clip()
+        surface.set_clip(rect)
+        rendered = font.render(text, True, color)
+        surface.blit(
+            rendered,
+            (rect.x + 4, rect.centery - rendered.get_height() // 2),
+        )
+        surface.set_clip(previous)
 
 
 class SetupScreen(Screen):
@@ -369,23 +392,6 @@ class SetupScreen(Screen):
         if self._start_rect.collidepoint(pos):
             self._attempt_start()
 
-    @staticmethod
-    def _blit_text(
-        surface: pygame.Surface,
-        font: pygame.font.Font,
-        text: str,
-        color: tuple[int, int, int],
-        rect: pygame.Rect,
-    ) -> None:
-        previous = surface.get_clip()
-        surface.set_clip(rect)
-        rendered = font.render(text, True, color)
-        surface.blit(
-            rendered,
-            (rect.x + 4, rect.centery - rendered.get_height() // 2),
-        )
-        surface.set_clip(previous)
-
     def draw(self, surface: pygame.Surface, layout: Layout) -> None:
         self._set_rects(layout)
         surface.fill(self.theme.background)
@@ -496,14 +502,16 @@ class GameScreen(Screen):
         board_rect = layout.board_rect
         board_side = board_rect.width
         col_edges = [
-            board_rect.x + (col * board_side) // 9 for col in range(10)
+            board_rect.x + (col * board_side) // BOARD_DIMENSION
+            for col in range(BOARD_DIMENSION + 1)
         ]
         row_edges = [
-            board_rect.y + (row * board_side) // 9 for row in range(10)
+            board_rect.y + (row * board_side) // BOARD_DIMENSION
+            for row in range(BOARD_DIMENSION + 1)
         ]
         game = self.game
-        for row in range(9):
-            for col in range(9):
+        for row in range(BOARD_DIMENSION):
+            for col in range(BOARD_DIMENSION):
                 pos = (row, col)
                 if game is None:
                     tile = None
@@ -541,9 +549,9 @@ class GameScreen(Screen):
         rack_rect = layout.rack_rect
         side = rack_rect.height
         gap = self.theme.gap
-        total = 5 * side + 4 * gap
+        total = RACK_SLOT_COUNT * side + (RACK_SLOT_COUNT - 1) * gap
         start_x = rack_rect.x + (rack_rect.width - total) // 2
-        for index in range(5):
+        for index in range(RACK_SLOT_COUNT):
             slot = pygame.Rect(
                 start_x + index * (side + gap),
                 rack_rect.y,
@@ -571,31 +579,12 @@ class GameScreen(Screen):
         for size in PANEL_FONT_SIZES:
             linesize = self.theme.get_font(size).get_linesize()
             required = (
-                player_count * (4 * linesize)
+                player_count * (PLAYER_BLOCK_LINES * linesize)
                 + (player_count - 1) * self.theme.gap
             )
             if required <= area:
                 return size
         return PANEL_FONT_SIZES[-1]
-
-    def _draw_line_text(
-        self,
-        surface: pygame.Surface,
-        font: pygame.font.Font,
-        text: str,
-        line_rect: pygame.Rect,
-    ) -> None:
-        rendered = font.render(text, True, self.theme.text)
-        previous = surface.get_clip()
-        surface.set_clip(line_rect)
-        surface.blit(
-            rendered,
-            (
-                line_rect.x + 4,
-                line_rect.centery - rendered.get_height() // 2,
-            ),
-        )
-        surface.set_clip(previous)
 
     def _draw_stone(
         self,
@@ -607,6 +596,8 @@ class GameScreen(Screen):
         line_rect: pygame.Rect,
         linesize: int,
     ) -> int:
+        previous = surface.get_clip()
+        surface.set_clip(line_rect)
         icon_rect = pygame.Rect(x, line_rect.y, linesize, linesize)
         scaled = pygame.transform.smoothscale(
             image, (linesize, linesize)
@@ -618,6 +609,7 @@ class GameScreen(Screen):
             rendered,
             (x, line_rect.centery - rendered.get_height() // 2),
         )
+        surface.set_clip(previous)
         return x + rendered.get_width()
 
     def _draw_player_block(
@@ -640,12 +632,15 @@ class GameScreen(Screen):
                 block.width,
                 linesize,
             )
-            self._draw_line_text(surface, font, text, line_rect)
+            self._blit_text(
+                surface, font, text, self.theme.text, line_rect
+            )
         stone_line = pygame.Rect(
-            block.x, block.y + 3 * linesize, block.width, linesize
+            block.x,
+            block.y + STONE_LINE_INDEX * linesize,
+            block.width,
+            linesize,
         )
-        previous = surface.get_clip()
-        surface.set_clip(stone_line)
         x = block.x + 4
         x = self._draw_stone(
             surface,
@@ -666,7 +661,6 @@ class GameScreen(Screen):
             stone_line,
             linesize,
         )
-        surface.set_clip(previous)
 
     def _draw_buttons(
         self,
@@ -701,7 +695,7 @@ class GameScreen(Screen):
         font_size = self._select_panel_font_size(layout, len(players))
         font = self.theme.get_font(font_size)
         linesize = font.get_linesize()
-        block_height = 4 * linesize
+        block_height = PLAYER_BLOCK_LINES * linesize
         if game is None:
             accent_player = None
         elif game.game_over:
