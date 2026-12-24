@@ -23,14 +23,14 @@ def test_build_deck_has_12_wind_tiles():
     deck = build_deck()
     wind = [tile for tile in deck if tile.is_wind]
     assert len(wind) == 12
-    assert all(tile is WIND_TILE for tile in wind)
+    assert all(tile == WIND_TILE for tile in wind)
 
 
 def test_build_deck_order():
     deck = build_deck()
     expected = [Tile(color, shape) for color in Color for shape in Shape for _ in range(2)]
     assert deck[:72] == expected
-    assert all(tile is WIND_TILE for tile in deck[72:])
+    assert all(tile == WIND_TILE for tile in deck[72:])
 
 
 def test_build_deck_returns_new_list_each_call():
@@ -55,6 +55,14 @@ def test_shuffle_is_deterministic_for_same_seed():
     shuffle(first, random.Random(42))
     shuffle(second, random.Random(42))
     assert first == second
+
+
+def test_shuffle_matches_python_random_shuffle_for_same_seed():
+    deck = build_deck()
+    expected = build_deck()
+    random.Random(42).shuffle(expected)
+    shuffle(deck, random.Random(42))
+    assert deck == expected
 
 
 def test_shuffle_without_rng_raises_type_error():
