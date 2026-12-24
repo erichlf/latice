@@ -31,12 +31,65 @@ START_BUTTON_WIDTH = 160
 START_BUTTON_HEIGHT = 44
 ERROR_HEIGHT = 24
 ERROR_GAP = 32
+PANEL_FONT_SIZES = (24, 22, 20, 18, 16, 14, 12, 10)
+BUTTON_LABELS = ("Place", "Exchange", "Wind", "Pass")
+BUTTON_HEIGHT = 40
+BUTTON_STACK_HEIGHT = 208
+LOCAL_MOON_SQUARE = (4, 4)
+LOCAL_SUN_SQUARES = frozenset(
+    {
+        (0, 0),
+        (1, 1),
+        (2, 2),
+        (0, 4),
+        (4, 0),
+        (0, 8),
+        (1, 7),
+        (2, 6),
+        (4, 8),
+        (8, 8),
+        (7, 7),
+        (6, 6),
+        (8, 0),
+        (8, 4),
+        (7, 1),
+        (6, 2),
+    }
+)
 
 
 class SwitchTo(Protocol):
     def __call__(
         self, screen_id: ScreenId, payload: object | None = None
     ) -> None: ...
+
+
+class BoardProtocol(Protocol):
+    def tile_at(self, pos: tuple[int, int]) -> object | None: ...
+
+    def is_sun_square(self, pos: tuple[int, int]) -> bool: ...
+
+    def is_moon_square(self, pos: tuple[int, int]) -> bool: ...
+
+
+class PlayerProtocol(Protocol):
+    name: str
+    pool: Sequence[object]
+    rack: Sequence[object]
+    sunstones: int
+    halfstones: int
+
+
+class OutcomeProtocol(Protocol):
+    winner: PlayerProtocol | None
+
+
+class GameProtocol(Protocol):
+    board: BoardProtocol
+    players: Sequence[PlayerProtocol]
+    current_player: PlayerProtocol
+    game_over: bool
+    outcome: OutcomeProtocol | None
 
 
 class Screen:
@@ -416,19 +469,285 @@ class GameScreen(Screen):
         switch_to: SwitchTo,
     ) -> None:
         super().__init__(theme, assets, switch_to)
-        self.game: object | None = None
+        self.game: GameProtocol | None = None
 
     def enter(self, payload: object | None = None) -> None:
-        self.game = payload
+        self.game = payload  # type: ignore[assignment]
 
-    def handle_event(self, event: pygame.event.Event) -> None:
-        if event.type == pygame.KEYDOWN and event.key == pygame.K_RETURN:
-            self.switch_to(ScreenId.RESULT)
+    def _winner(self) -> PlayerProtocol | None:
+        game = self.game
+        if game is None or not game.game_over:
+            return None
+        outcome = game.outcome
+        return None if outcome is None else outcome.winner
+
+    def _status_text(self) -> str:
+        game = self.game
+        if game is None:
+            return ""
+        if game.game_over:
+            winner = self._winner()
+            if winner is not None:
+                return f"{winner.name} wins"
+            return "Game over"
+        return f"{game.current_player.name}'s turn"
+
+    def _draw_board(self, surface: pygame.Surface, layout: Layout) -> None:
+        board_rect = layout.board_rect
+        board_side = board_rect.width
+        col_edges = [
+            board_rect.x + (col * board_side) // 9 for col in range(10)
+        ]
+        row_edges = [
+            board_rect.y + (row * board_side) // 9 for row in range(10)
+        ]
+        game = self.game
+        for row in range(9):
+            for col in range(9):
+                pos = (row, col)
+                if game is None:
+                    tile = None
+                    sun = pos in LOCAL_SUN_SQUARES
+                    moon = pos == LOCAL_MOON_SQUARE
+                else:
+                    tile = game.board.tile_at(pos)
+                    sun = game.board.is_sun_square(pos)
+                    moon = game.board.is_moon_square(pos)
+                if tile is not None:
+                    image = self.assets.tile(tile)
+                elif sun:
+                    image = self.assets.sun_square()
+                elif moon:
+                    image = self.assets.moon_square()
+                else:
+                    image = None
+                cell = pygame.Rect(
+                    col_edges[col],
+                    row_edges[row],
+                    col_edges[col + 1] - col_edges[col],
+                    row_edges[row + 1] - row_edges[row],
+                )
+                if image is not None:
+                    scaled = pygame.transform.smoothscale(image, cell.size)
+                    surface.blit(scaled, cell.topleft)
+                pygame.draw.rect(surface, self.theme.text, cell, width=1)
+
+    def _draw_rack(self, surface: pygame.Surface, layout: Layout) -> None:
+        rack = (
+            list(self.game.current_player.rack)
+            if self.game is not None
+            else []
+        )
+        rack_rect = layout.rack_rect
+        side = rack_rect.height
+        gap = self.theme.gap
+        total = 5 * side + 4 * gap
+        start_x = rack_rect.x + (rack_rect.width - total) // 2
+        for index in range(5):
+            slot = pygame.Rect(
+                start_x + index * (side + gap),
+                rack_rect.y,
+                side,
+                side,
+            )
+            if index < len(rack):
+                scaled = pygame.transform.smoothscale(
+                    self.assets.tile(rack[index]), (side, side)
+                )
+                surface.blit(scaled, slot.topleft)
+            else:
+                pygame.draw.rect(
+                    surface, self.theme.text, slot, width=2
+                )
+
+    def _select_panel_font_size(
+        self, layout: Layout, player_count: int
+    ) -> int:
+        area = (
+            layout.panel_rect.height
+            - BUTTON_STACK_HEIGHT
+            - self.theme.gap
+        )
+        for size in PANEL_FONT_SIZES:
+            linesize = self.theme.get_font(size).get_linesize()
+            required = (
+                player_count * (4 * linesize)
+                + (player_count - 1) * self.theme.gap
+            )
+            if required <= area:
+                return size
+        return PANEL_FONT_SIZES[-1]
+
+    def _draw_line_text(
+        self,
+        surface: pygame.Surface,
+        font: pygame.font.Font,
+        text: str,
+        line_rect: pygame.Rect,
+    ) -> None:
+        rendered = font.render(text, True, self.theme.text)
+        previous = surface.get_clip()
+        surface.set_clip(line_rect)
+        surface.blit(
+            rendered,
+            (
+                line_rect.x + 4,
+                line_rect.centery - rendered.get_height() // 2,
+            ),
+        )
+        surface.set_clip(previous)
+
+    def _draw_stone(
+        self,
+        surface: pygame.Surface,
+        font: pygame.font.Font,
+        image: pygame.Surface,
+        count: int,
+        x: int,
+        line_rect: pygame.Rect,
+        linesize: int,
+    ) -> int:
+        icon_rect = pygame.Rect(x, line_rect.y, linesize, linesize)
+        scaled = pygame.transform.smoothscale(
+            image, (linesize, linesize)
+        )
+        surface.blit(scaled, icon_rect.topleft)
+        x = icon_rect.right + 4
+        rendered = font.render(str(count), True, self.theme.text)
+        surface.blit(
+            rendered,
+            (x, line_rect.centery - rendered.get_height() // 2),
+        )
+        return x + rendered.get_width()
+
+    def _draw_player_block(
+        self,
+        surface: pygame.Surface,
+        block: pygame.Rect,
+        player: PlayerProtocol,
+        font: pygame.font.Font,
+        linesize: int,
+    ) -> None:
+        lines = [
+            player.name,
+            f"Pool: {len(player.pool)}",
+            f"Rack: {len(player.rack)}",
+        ]
+        for line_index, text in enumerate(lines):
+            line_rect = pygame.Rect(
+                block.x,
+                block.y + line_index * linesize,
+                block.width,
+                linesize,
+            )
+            self._draw_line_text(surface, font, text, line_rect)
+        stone_line = pygame.Rect(
+            block.x, block.y + 3 * linesize, block.width, linesize
+        )
+        previous = surface.get_clip()
+        surface.set_clip(stone_line)
+        x = block.x + 4
+        x = self._draw_stone(
+            surface,
+            font,
+            self.assets.sunstone(),
+            player.sunstones,
+            x,
+            stone_line,
+            linesize,
+        )
+        x += 8
+        self._draw_stone(
+            surface,
+            font,
+            self.assets.halfstone(),
+            player.halfstones,
+            x,
+            stone_line,
+            linesize,
+        )
+        surface.set_clip(previous)
+
+    def _draw_buttons(
+        self,
+        surface: pygame.Surface,
+        layout: Layout,
+        inner_x: int,
+        inner_width: int,
+    ) -> None:
+        stack_top = layout.panel_rect.bottom - BUTTON_STACK_HEIGHT
+        font = self.theme.get_font(24)
+        for index, label_text in enumerate(BUTTON_LABELS):
+            button = pygame.Rect(
+                inner_x,
+                stack_top
+                + index * (BUTTON_HEIGHT + self.theme.gap),
+                inner_width,
+                BUTTON_HEIGHT,
+            )
+            pygame.draw.rect(
+                surface, self.theme.disabled, button, width=2
+            )
+            label = font.render(label_text, True, self.theme.disabled)
+            surface.blit(label, label.get_rect(center=button.center))
+
+    def _draw_panel(self, surface: pygame.Surface, layout: Layout) -> None:
+        panel = layout.panel_rect
+        pygame.draw.rect(surface, self.theme.text, panel, width=2)
+        inner_x = panel.x + self.theme.gap
+        inner_width = panel.width - 2 * self.theme.gap
+        game = self.game
+        players = list(game.players) if game is not None else []
+        font_size = self._select_panel_font_size(layout, len(players))
+        font = self.theme.get_font(font_size)
+        linesize = font.get_linesize()
+        block_height = 4 * linesize
+        if game is None:
+            accent_player = None
+        elif game.game_over:
+            accent_player = self._winner()
+        else:
+            accent_player = game.current_player
+        for index, player in enumerate(players):
+            block = pygame.Rect(
+                inner_x,
+                panel.y + index * (block_height + self.theme.gap),
+                inner_width,
+                block_height,
+            )
+            self._draw_player_block(
+                surface, block, player, font, linesize
+            )
+            if player is accent_player:
+                pygame.draw.rect(
+                    surface, self.theme.accent, block, width=2
+                )
+        self._draw_buttons(surface, layout, inner_x, inner_width)
 
     def draw(self, surface: pygame.Surface, layout: Layout) -> None:
         surface.fill(self.theme.background)
-        text = self.theme.get_font(48).render(self._title, True, self.theme.text)
-        surface.blit(text, text.get_rect(center=layout.title_rect.center))
+        title = self.theme.get_font(48).render(
+            self._title, True, self.theme.text
+        )
+        title_rect = layout.title_rect
+        surface.blit(
+            title,
+            (title_rect.x, title_rect.centery - title.get_height() // 2),
+        )
+        status = self._status_text()
+        if status:
+            rendered = self.theme.get_font(24).render(
+                status, True, self.theme.text
+            )
+            previous = surface.get_clip()
+            surface.set_clip(title_rect)
+            surface.blit(
+                rendered, rendered.get_rect(midright=title_rect.midright)
+            )
+            surface.set_clip(previous)
+        self._draw_board(surface, layout)
+        self._draw_rack(surface, layout)
+        self._draw_panel(surface, layout)
 
 
 class ResultScreen(Screen):
