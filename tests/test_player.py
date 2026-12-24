@@ -1,36 +1,15 @@
 import random
 from collections import Counter
-from collections.abc import Sequence
 
 import pytest
+
+from support import CountingSequence
 
 from latice.player import Player, standard_setup, tournament_setup
 from latice.tiles import WIND_TILE, Color, Shape, Tile, build_deck
 
 RED_BIRD = Tile(Color.RED, Shape.BIRD)
 NAVY_TURTLE = Tile(Color.NAVY, Shape.TURTLE)
-
-
-class CountingSequence(Sequence):
-    def __init__(self, values):
-        self._values = list(values)
-        self.reads = 0
-        self.iterations = 0
-
-    def __len__(self):
-        return len(self._values)
-
-    def __getitem__(self, index):
-        self.reads += 1
-        return self._values[index]
-
-    def __iter__(self):
-        self.iterations += 1
-        if self.iterations > 1:
-            raise AssertionError("names iterated more than once")
-        for value in self._values:
-            self.reads += 1
-            yield value
 
 
 def _assignment_player():

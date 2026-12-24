@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import random
 from collections.abc import Sequence
+from dataclasses import dataclass
 from enum import Enum, auto
 from typing import TYPE_CHECKING
 
@@ -91,10 +92,18 @@ _ENDGAME_COORDS = (
     (8, 8),
 )
 
+
+@dataclass(frozen=True)
+class _PresetConfig:
+    coords: tuple[tuple[int, int], ...]
+    sunstones: int
+    halfstones: int
+
+
 _PRESET_CONFIG = {
-    SetupKind.FAST_START: (_FAST_START_COORDS, 1, 0),
-    SetupKind.SPIKE: (_SPIKE_COORDS, 1, 1),
-    SetupKind.ENDGAME: (_ENDGAME_COORDS, 2, 0),
+    SetupKind.FAST_START: _PresetConfig(coords=_FAST_START_COORDS, sunstones=1, halfstones=0),
+    SetupKind.SPIKE: _PresetConfig(coords=_SPIKE_COORDS, sunstones=1, halfstones=1),
+    SetupKind.ENDGAME: _PresetConfig(coords=_ENDGAME_COORDS, sunstones=2, halfstones=0),
 }
 
 
@@ -111,19 +120,21 @@ def _preset_setup(
     first_player_index: int,
     setup: SetupKind,
 ) -> tuple[Board, list[Player]]:
+    # Deferred: UI imports latice.game_factory and its import-boundary test
+    # requires no rules modules loaded eagerly.
     from latice.board import Board
     from latice.player import Player
     from latice.tiles import build_deck, shuffle
 
-    coords, sunstones, halfstones = _PRESET_CONFIG[setup]
+    config = _PRESET_CONFIG[setup]
     player_count = len(stripped_names)
     deck = build_deck()
     color_tiles = [tile for tile in deck if not tile.is_wind]
     wind_tiles = [tile for tile in deck if tile.is_wind]
     shuffle(color_tiles, rng)
     board = Board()
-    board_tile_count = len(coords)
-    for pos, tile in zip(coords, color_tiles[:board_tile_count]):
+    board_tile_count = len(config.coords)
+    for pos, tile in zip(config.coords, color_tiles[:board_tile_count]):
         board.seed(pos, tile)
     remainder = color_tiles[board_tile_count:] + wind_tiles
     shuffle(remainder, rng)
@@ -136,8 +147,8 @@ def _preset_setup(
                 name,
                 dealt[5:],
                 dealt[:5],
-                sunstones=sunstones,
-                halfstones=halfstones,
+                sunstones=config.sunstones,
+                halfstones=config.halfstones,
             )
         )
     return board, players
@@ -149,6 +160,8 @@ def create_game(
     seed: int | None = None,
     setup: SetupKind = SetupKind.STANDARD,
 ) -> Game:
+    # Deferred: UI imports latice.game_factory and its import-boundary test
+    # requires no rules modules loaded eagerly.
     from latice.board import Board
     from latice.game import Game
     from latice.player import _validate_setup, standard_setup, tournament_setup
