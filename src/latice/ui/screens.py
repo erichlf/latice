@@ -4,7 +4,7 @@ from typing import Protocol
 import pygame
 
 from latice.assets import AssetLoader
-from latice.ui.layout import Layout, compute_layout
+from latice.ui.layout import BOARD_DIMENSION, Layout, compute_layout
 from latice.ui.manager import ScreenId
 from latice.ui.theme import Theme
 
@@ -35,7 +35,6 @@ PANEL_FONT_SIZES = (24, 22, 20, 18, 16, 14, 12, 10)
 BUTTON_LABELS = ("Place", "Exchange", "Wind", "Pass")
 BUTTON_HEIGHT = 40
 BUTTON_STACK_HEIGHT = 208
-BOARD_DIMENSION = 9
 RACK_SLOT_COUNT = 5
 PLAYER_BLOCK_LINES = 4
 STONE_LINE_INDEX = PLAYER_BLOCK_LINES - 1
