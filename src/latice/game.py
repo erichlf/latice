@@ -134,7 +134,12 @@ class Game:
             raise TypeError("payment must be a Payment or None")
         if not can_place:
             raise ValueError("illegal placement")
-        self._charge_move(payment)
+        plan = self._validate_move_payment(payment)
+        if not (0 <= index < len(player.rack)) or player.rack[index] is not tile:
+            raise ValueError("index out of range")
+        if not self._board.can_place(tile, pos):
+            raise ValueError("illegal placement")
+        self._apply_move_payment(plan)
         player.rack.pop(index)
         self._board.place(tile, pos)
         award = score_placement(self._board, pos)
@@ -167,7 +172,14 @@ class Game:
             raise ValueError("tile must be a wind tile")
         if not can_shift:
             raise ValueError("illegal shift")
-        self._charge_move(payment)
+        plan = self._validate_move_payment(payment)
+        if not (0 <= index < len(player.rack)) or player.rack[index] is not tile:
+            raise ValueError("index out of range")
+        if not tile.is_wind:
+            raise ValueError("tile must be a wind tile")
+        if not self._board.can_shift(source, dest):
+            raise ValueError("illegal shift")
+        self._apply_move_payment(plan)
         player.rack.pop(index)
         self._wind_discard.append(tile)
         self._board.shift(source, dest)
@@ -197,17 +209,21 @@ class Game:
             raise ValueError("index out of range")
         if len(indices) > len(player.pool):
             raise ValueError("not enough tiles in pool")
-        self._charge_move(payment)
+        plan = self._validate_move_payment(payment)
         selected = sorted(indices)
         exchanged = [player.rack[index] for index in selected]
         chosen = set(selected)
-        player.rack[:] = [
+        new_rack = [
             tile for index, tile in enumerate(player.rack) if index not in chosen
         ]
+        new_pool = list(player.pool)
         for _ in selected:
-            player.rack.append(player.pool.pop())
-        player.pool.extend(exchanged)
-        shuffle(player.pool, self._rng)
+            new_rack.append(new_pool.pop())
+        new_pool.extend(exchanged)
+        shuffle(new_pool, self._rng)
+        self._apply_move_payment(plan)
+        player.rack[:] = new_rack
+        player.pool[:] = new_pool
         self._turn_placements += 1
 
     def buy_back_wind(self) -> None:
@@ -235,17 +251,27 @@ class Game:
         stone, cost = self._payment_cost(payment)
         return getattr(self.current_player, stone) >= cost
 
-    def _charge_move(self, payment: Payment | None) -> None:
+    def _validate_move_payment(
+        self, payment: Payment | None
+    ) -> tuple[str, int] | None:
         if self._turn_placements == 0:
-            return
+            return None
         if self._free_moves > 0:
-            self._free_moves -= 1
-            return
+            return ("free", 1)
         if payment is None:
             raise ValueError("extra move requires payment")
         stone, cost = self._payment_cost(payment)
-        if not self._can_afford(payment):
+        if getattr(self.current_player, stone) < cost:
             raise ValueError(f"insufficient {stone}")
+        return (stone, cost)
+
+    def _apply_move_payment(self, plan: tuple[str, int] | None) -> None:
+        if plan is None:
+            return
+        stone, cost = plan
+        if stone == "free":
+            self._free_moves -= cost
+            return
         player = self.current_player
         setattr(player, stone, getattr(player, stone) - cost)
 
@@ -269,15 +295,28 @@ class Game:
             raise TypeError("player must be a Player")
         if not any(member is player for member in self._players):
             raise ValueError("player is not in this game")
-        if player.rack and player.pool:
-            return True
+        sim_rack = list(player.rack)
+        sim_pool = list(player.pool)
+        while len(sim_rack) < 5 and sim_pool:
+            sim_rack.append(sim_pool.pop())
         empty_squares = self._board.empty_squares()
-        for tile in player.rack:
+        for tile in sim_rack:
             if tile.is_wind:
                 continue
             if any(self._board.can_place(tile, pos) for pos in empty_squares):
                 return True
-        return any(tile.is_wind for tile in player.rack) and self._has_legal_shift()
+        if any(tile.is_wind for tile in sim_rack) and self._has_legal_shift():
+            return True
+        if sim_rack and sim_pool:
+            return True
+        if (
+            player.sunstones >= self.wind_buyback_cost
+            and len(sim_rack) < 5
+            and bool(self._wind_discard)
+            and self._has_legal_shift()
+        ):
+            return True
+        return False
 
     def _has_legal_shift(self) -> bool:
         for row in range(BOARD_SIZE):
