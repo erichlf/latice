@@ -740,6 +740,22 @@ class GameScreen(Screen):
         self._feedback_text = ""
         self._feedback_time = 0.0
 
+    def _enter_wind_mode(self, slot: int) -> None:
+        self.wind_index = slot
+        self.wind_source = None
+        self.selected_index = slot
+        self.dragging = False
+        self._pressed_was_selected = False
+        self._clear_feedback()
+
+    def _select_colour_tile(self, slot: int) -> None:
+        self.wind_index = None
+        self.wind_source = None
+        self._clear_feedback()
+        self._pressed_was_selected = self.selected_index == slot
+        self.selected_index = slot
+        self.dragging = True
+
     def _clear_selection(self) -> None:
         self.selected_index = None
         self.dragging = False
@@ -916,17 +932,9 @@ class GameScreen(Screen):
                         if slot == self.wind_index:
                             self._cancel()
                         else:
-                            self.wind_index = slot
-                            self.selected_index = slot
-                            self.wind_source = None
-                            self._clear_feedback()
+                            self._enter_wind_mode(slot)
                     else:
-                        self.wind_index = None
-                        self.wind_source = None
-                        self._clear_feedback()
-                        self._pressed_was_selected = self.selected_index == slot
-                        self.selected_index = slot
-                        self.dragging = True
+                        self._select_colour_tile(slot)
                     return
                 if rack[slot].is_wind:
                     if not self._wind_candidate_sources() or (
@@ -935,17 +943,9 @@ class GameScreen(Screen):
                     ):
                         self._set_feedback("No legal wind shift.")
                         return
-                    self.wind_index = slot
-                    self.wind_source = None
-                    self.selected_index = slot
-                    self.dragging = False
-                    self._pressed_was_selected = False
-                    self._clear_feedback()
+                    self._enter_wind_mode(slot)
                     return
-                self._clear_feedback()
-                self._pressed_was_selected = self.selected_index == slot
-                self.selected_index = slot
-                self.dragging = True
+                self._select_colour_tile(slot)
                 return
             cell = self._board_cell_at(event.pos)
             if self.wind_index is not None:
@@ -1044,12 +1044,12 @@ class GameScreen(Screen):
     def _panel_controls(self, layout: Layout) -> list[PanelControl]:
         rects = self._panel_button_rects(layout)
         game = self.game
+        buy_label = (
+            "Buy Wind"
+            if game is None
+            else f"Buy Wind ({game.wind_buyback_cost})"
+        )
         if game is None or game.game_over:
-            buy_label = (
-                "Buy Wind"
-                if game is None
-                else f"Buy Wind ({game.wind_buyback_cost})"
-            )
             return [
                 PanelControl(
                     rects[0], "End Turn", False, PanelAction.END_TURN
@@ -1107,7 +1107,7 @@ class GameScreen(Screen):
             ),
             PanelControl(
                 rects[2],
-                f"Buy Wind ({game.wind_buyback_cost})",
+                buy_label,
                 game.can_buy_back_wind(),
                 PanelAction.BUY_WIND,
             ),

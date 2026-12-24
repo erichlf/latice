@@ -2902,7 +2902,7 @@ def snapshot_game(game):
         game.current_player.name,
         game.game_over,
         game.outcome,
-        getattr(game, "_free_moves", None),
+        getattr(game, "free_moves_remaining", None),
         getattr(game, "_turn_placements", None),
         tuple(getattr(game, "wind_discard_pile", ())),
     )
@@ -5227,10 +5227,7 @@ def test_game_screen_wind_rack_click_active_cancels_and_other_wind_switches():
         layout,
         [("End Turn", True), ("Exchange", True), ("Buy Wind (3)", False)],
     )
-    for row in range(9):
-        for col in range(9):
-            rect = cell_rect(layout, row, col)
-            assert surface.get_at(rect.topleft)[:3] != theme.accent
+    assert_board_wind_outlines(surface, baseline, layout, theme, set())
     assert surface.get_at(slots[1].topleft)[:3] != theme.accent
 
 
@@ -5617,7 +5614,7 @@ def test_game_screen_wind_cancel_paths_at_each_stage(
         board.seed((4, 4), Tile(Color.NAVY, Shape.TURTLE))
         game = make_wind_game(rack_tiles=[WIND_TILE], board=board)
     screen, theme, _assets, _switches = make_render_screen()
-    _surface, layout = enter_and_draw(screen, game)
+    baseline, layout = enter_and_draw(screen, game)
     slots = rack_slots(layout, theme.gap)
     buttons = panel_button_rects(layout, theme)
     before = snapshot_game(game)
@@ -5662,8 +5659,5 @@ def test_game_screen_wind_cancel_paths_at_each_stage(
         layout,
         [("End Turn", True), ("Exchange", True), ("Buy Wind (3)", False)],
     )
-    for row in range(9):
-        for col in range(9):
-            rect = cell_rect(layout, row, col)
-            assert surface.get_at(rect.topleft)[:3] != theme.accent
+    assert_board_wind_outlines(surface, baseline, layout, theme, set())
     assert surface.get_at(slots[0].topleft)[:3] != theme.accent
