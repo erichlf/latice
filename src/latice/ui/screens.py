@@ -2034,7 +2034,7 @@ class GameScreen(Screen):
                 )
 
     @staticmethod
-    def _format_clock_time(remaining: float | int) -> str:
+    def _format_clock_time(remaining: float) -> str:
         total = max(0, math.ceil(remaining))
         minutes, seconds = divmod(total, 60)
         return f"{minutes}:{seconds:02d}"
