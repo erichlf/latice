@@ -31,6 +31,7 @@ from latice.ui.screens import (
     TIMER_OPTIONS,
     GameScreen,
     GameStartPayload,
+    OverlayAction,
     PendingExchange,
     PendingPlacement,
     PendingWindAction,
@@ -2217,13 +2218,19 @@ def panel_button_rects(layout, theme):
     ]
 
 
-def selected_panel_size(theme, layout, player_count, line_count=4):
+def selected_panel_size(
+    theme,
+    layout,
+    player_count,
+    line_count=4,
+    status_line_count=STATUS_LINE_COUNT,
+):
     for size in PANEL_FONT_SIZES:
         linesize = theme.get_font(size).get_linesize()
         area = (
             layout.panel_rect.height
             - BUTTON_STACK_HEIGHT
-            - STATUS_LINE_COUNT * linesize
+            - status_line_count * linesize
             - 2 * theme.gap
         )
         required = (
@@ -2254,19 +2261,29 @@ def player_block_rects(
     ]
 
 
-def status_line_rects(layout, theme, player_count, line_count=4):
+def status_line_rects(
+    layout,
+    theme,
+    player_count,
+    line_count=4,
+    status_line_count=STATUS_LINE_COUNT,
+):
     font_size = selected_panel_size(
-        theme, layout, player_count, line_count=line_count
+        theme,
+        layout,
+        player_count,
+        line_count=line_count,
+        status_line_count=status_line_count,
     )
     linesize = theme.get_font(font_size).get_linesize()
     stack_top = layout.panel_rect.bottom - BUTTON_STACK_HEIGHT
     status_bottom = stack_top - theme.gap
-    top = status_bottom - STATUS_LINE_COUNT * linesize
+    top = status_bottom - status_line_count * linesize
     inner_x = layout.panel_rect.x + theme.gap
     inner_width = panel_inner_width(layout, theme)
     return [
         pygame.Rect(inner_x, top + index * linesize, inner_width, linesize)
-        for index in range(STATUS_LINE_COUNT)
+        for index in range(status_line_count)
     ]
 
 
@@ -2340,13 +2357,24 @@ def dimmed_color(color):
 
 
 def expected_status_line_surface(
-    text, theme, layout, player_count, width, height, line_count=4
+    text,
+    theme,
+    layout,
+    player_count,
+    width,
+    height,
+    line_count=4,
+    status_line_count=STATUS_LINE_COUNT,
 ):
     surface = pygame.Surface((width, height))
     surface.fill(theme.background)
     if text:
         font_size = selected_panel_size(
-            theme, layout, player_count, line_count=line_count
+            theme,
+            layout,
+            player_count,
+            line_count=line_count,
+            status_line_count=status_line_count,
         )
         font = theme.get_font(font_size)
         fitted = fit_test_text(font, text, width - 4)
@@ -2360,12 +2388,22 @@ def expected_status_line_surface(
 
 
 def assert_status_lines(
-    surface, theme, layout, player_count, texts, line_count=4
+    surface,
+    theme,
+    layout,
+    player_count,
+    texts,
+    line_count=4,
+    status_line_count=STATUS_LINE_COUNT,
 ):
     for text, rect in zip(
         texts,
         status_line_rects(
-            layout, theme, player_count, line_count=line_count
+            layout,
+            theme,
+            player_count,
+            line_count=line_count,
+            status_line_count=status_line_count,
         ),
     ):
         expected = expected_status_line_surface(
@@ -2376,6 +2414,7 @@ def assert_status_lines(
             rect.width,
             rect.height,
             line_count=line_count,
+            status_line_count=status_line_count,
         )
         assert pygame.image.tobytes(
             surface.subsurface(rect), "RGB"
@@ -2437,6 +2476,8 @@ def expected_player_block(
     *,
     clock_text=None,
     clock_color=None,
+    wins_text=None,
+    wins_line_index=4,
     dimmed=False,
 ):
     block = pygame.Surface((width, height))
@@ -2482,6 +2523,8 @@ def expected_player_block(
     block.set_clip(previous)
     if clock_text:
         draw_text(clock_text, 4, color=clock_color)
+    if wins_text:
+        draw_text(wins_text, wins_line_index)
     if dimmed:
         apply_scrim(block)
     return block
@@ -5848,6 +5891,147 @@ def make_finished_game(players, winner, reason):
     return game
 
 
+def make_series_stub(game, **overrides):
+    values = {
+        "current_game": game,
+        "wins": {player.name: 0 for player in game.players},
+        "wins_needed": 2,
+        "current_game_number": 1,
+        "advance": lambda: None,
+    }
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def settle_game(game, winner_name=None, reason=EndReason.FORCED_PASS):
+    winner = None
+    if winner_name is not None:
+        winner = next(
+            player for player in game.players if player.name == winner_name
+        )
+    game._outcome = Outcome(winner, reason)
+    return game
+
+
+def make_invalid_series(game, case):
+    series = make_series_stub(game)
+    if case == "missing-wins":
+        del series.wins
+    elif case == "wins-not-dict":
+        series.wins = []
+    elif case == "wins-missing-player":
+        series.wins = {"Alice": 0}
+    elif case == "wins-extra-player":
+        series.wins = {"Alice": 0, "Bob": 0, "Cara": 0}
+    elif case == "wins-negative":
+        series.wins = {"Alice": -1, "Bob": 0}
+    elif case == "wins-bool":
+        series.wins = {"Alice": True, "Bob": 0}
+    elif case == "wins-str":
+        series.wins = {"Alice": "0", "Bob": 0}
+    elif case == "missing-wins-needed":
+        del series.wins_needed
+    elif case == "wins-needed-zero":
+        series.wins_needed = 0
+    elif case == "wins-needed-negative":
+        series.wins_needed = -1
+    elif case == "wins-needed-bool":
+        series.wins_needed = True
+    elif case == "wins-needed-str":
+        series.wins_needed = "2"
+    elif case == "missing-current-game-number":
+        del series.current_game_number
+    elif case == "game-number-zero":
+        series.current_game_number = 0
+    elif case == "game-number-negative":
+        series.current_game_number = -1
+    elif case == "game-number-bool":
+        series.current_game_number = True
+    elif case == "missing-advance":
+        del series.advance
+    elif case == "advance-not-callable":
+        series.advance = 5
+    else:
+        raise AssertionError(case)
+    return series
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "missing-wins",
+        "wins-not-dict",
+        "wins-missing-player",
+        "wins-extra-player",
+        "wins-negative",
+        "wins-bool",
+        "wins-str",
+        "missing-wins-needed",
+        "wins-needed-zero",
+        "wins-needed-negative",
+        "wins-needed-bool",
+        "wins-needed-str",
+        "missing-current-game-number",
+        "game-number-zero",
+        "game-number-negative",
+        "game-number-bool",
+        "missing-advance",
+        "advance-not-callable",
+    ],
+)
+def test_game_screen_enter_rejects_invalid_series_and_keeps_state(case):
+    old_players = [make_player("Alice"), make_player("Bob")]
+    old_game = make_finished_game(
+        old_players, old_players[0], EndReason.FORCED_PASS
+    )
+    old_series = make_series_stub(old_game)
+
+    def old_starter(_config):
+        return old_game
+
+    old_config = default_config(names=("Alice", "Bob"), seed=7)
+    old_snapshot = SetupSnapshot(("Alice", "Bob"), 0, old_config)
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(GameStartPayload(old_game, old_starter, old_snapshot, old_series))
+
+    new_players = [make_player("Alice"), make_player("Bob")]
+    new_game = make_finished_game(
+        new_players, new_players[0], EndReason.FORCED_PASS
+    )
+    new_series = make_invalid_series(new_game, case)
+
+    def new_starter(_config):
+        return new_game
+
+    new_config = default_config(names=("Alice", "Bob"), seed=8)
+    new_snapshot = SetupSnapshot(("Alice", "Bob"), 0, new_config)
+
+    with pytest.raises(TypeError):
+        screen.enter(
+            GameStartPayload(new_game, new_starter, new_snapshot, new_series)
+        )
+
+    assert screen.game is old_game
+    assert screen._starter is old_starter
+    assert screen._setup_snapshot is old_snapshot
+    assert screen._series is old_series
+
+
+def test_game_screen_enter_rejects_series_when_game_is_missing():
+    players = [make_player("Alice"), make_player("Bob")]
+    game = make_finished_game(players, players[0], EndReason.FORCED_PASS)
+    series = make_series_stub(game)
+    config = default_config(names=("Alice", "Bob"))
+    snapshot = SetupSnapshot(("Alice", "Bob"), 0, config)
+    screen, _theme, _assets, _switches = make_render_screen()
+
+    with pytest.raises(TypeError):
+        screen.enter(GameStartPayload(None, lambda _config: game, snapshot, series))
+
+    assert screen.game is None
+    assert screen._series is None
+
+
 def feather_tile():
     return Tile(Color.YELLOW, Shape.FEATHER)
 
@@ -6314,8 +6498,9 @@ def test_game_screen_plain_game_enter_clears_starter_and_snapshot():
     def starter(_config):
         return new_game
 
+    series = make_series_stub(finished_game)
     screen, _theme, _assets, _switches = make_render_screen()
-    screen.enter(GameStartPayload(finished_game, starter, snapshot, object()))
+    screen.enter(GameStartPayload(finished_game, starter, snapshot, series))
 
     screen.enter(new_game)
 
@@ -6967,11 +7152,12 @@ def test_game_screen_accepts_timeout_outcome_with_winner_payload():
 
 
 def test_game_screen_new_game_replays_match_config_and_replaces_series():
-    players = [make_player("Alice", rack=[feather_tile()]), make_player("Bob")]
-    old_game = make_finished_game(players, players[0], EndReason.FORCED_PASS)
-    old_series = SimpleNamespace(current_game=old_game)
-    new_game = Game(Board(), [make_player("Alice"), make_player("Bob")], 0)
-    new_series = SimpleNamespace(current_game=new_game)
+    old_series = MatchSeries(("Alice", "Bob"), 0, MatchKind.NORMAL, seed=5)
+    settle_game(old_series.current_game, "Alice")
+    old_series.advance()
+    old_game = old_series.current_game
+    settle_game(old_game, "Alice")
+    new_series = MatchSeries(("Alice", "Bob"), 0, MatchKind.NORMAL, seed=6)
     calls = []
 
     def starter(config):
@@ -6990,12 +7176,510 @@ def test_game_screen_new_game_replays_match_config_and_replaces_series():
     screen.enter(GameStartPayload(old_game, starter, snapshot, old_series))
     new_button = screen._overlay_buttons(compute_layout((1200, 800)))[0]
 
+    assert new_button.label == "New Game"
     click_center(screen, new_button.rect)
 
     assert calls == [dataclasses.replace(config, seed=None)]
-    assert screen.game is new_game
+    assert old_series.wins == {"Alice": 1, "Bob": 0}
+    assert screen.game is new_series.current_game
     assert screen._series is new_series
+    assert new_series.wins == {"Alice": 0, "Bob": 0}
     assert screen._setup_snapshot is snapshot
+
+
+def test_game_screen_series_progress_shows_stored_wins_and_game_status():
+    series = MatchSeries(("Alice", "Bob"), 0, MatchKind.NORMAL, seed=42)
+    settle_game(series.current_game, "Alice")
+    series.advance()
+    game = series.current_game
+    config = default_config(names=("Alice", "Bob"), match=SetupMatch.NORMAL)
+    snapshot = SetupSnapshot(("Alice", "Bob"), 0, config)
+    screen, theme, assets, _switches = make_render_screen()
+    screen.enter(GameStartPayload(game, lambda _config: series, snapshot, series))
+    layout = compute_layout((1200, 800))
+    surface = pygame.Surface(layout.window_size)
+
+    screen.draw(surface, layout)
+
+    font_size = selected_panel_size(
+        theme, layout, 2, line_count=5, status_line_count=3
+    )
+    font = theme.get_font(font_size)
+    blocks = player_block_rects(layout, theme, 2, font_size, line_count=5)
+    inner_width = panel_inner_width(layout, theme)
+    for player, block, wins_text in zip(
+        game.players, blocks, ["Wins: 1", "Wins: 0"]
+    ):
+        expected = expected_player_block(
+            player,
+            font,
+            theme,
+            assets,
+            inner_width,
+            block.height,
+            wins_text=wins_text,
+            wins_line_index=4,
+        )
+        inner = pygame.Rect(
+            block.x + 2, block.y + 2, block.width - 4, block.height - 4
+        )
+        expected_inner = pygame.Rect(
+            2, 2, block.width - 4, block.height - 4
+        )
+        assert pygame.image.tobytes(
+            surface.subsurface(inner), "RGB"
+        ) == pygame.image.tobytes(expected.subsurface(expected_inner), "RGB")
+    assert_status_lines(
+        surface,
+        theme,
+        layout,
+        2,
+        ["Game 2. First to 2 wins.", "Next move: Free", ""],
+        line_count=5,
+        status_line_count=3,
+    )
+
+
+def test_game_screen_series_pending_wins_match_overlay_and_panel():
+    series = MatchSeries(("Alice", "Bob"), 0, MatchKind.NORMAL, seed=42)
+    settle_game(series.current_game, "Alice")
+    game = series.current_game
+    config = default_config(names=("Alice", "Bob"), match=SetupMatch.NORMAL)
+    snapshot = SetupSnapshot(("Alice", "Bob"), 0, config)
+    screen, theme, assets, _switches = make_render_screen()
+    screen.enter(GameStartPayload(game, lambda _config: series, snapshot, series))
+    layout = compute_layout((1200, 800))
+    surface = pygame.Surface(layout.window_size)
+
+    screen.draw(surface, layout)
+
+    assert series.wins == {"Alice": 0, "Bob": 0}
+    assert screen._pending_wins() == {"Alice": 1, "Bob": 0}
+    assert screen._overlay_heading() == "Alice wins game 1"
+    assert screen._overlay_reason() == (
+        "No moves remain. Alice has the fewest tiles left."
+    )
+    assert screen._overlay_count_lines() == [
+        "Alice: 1 of 2 wins",
+        "Bob: 0 of 2 wins",
+    ]
+    buttons = screen._overlay_buttons(layout)
+    assert [button.label for button in buttons] == [
+        "Next Game",
+        "Return to Setup",
+    ]
+    assert buttons[0].enabled is True
+    assert buttons[0].action is OverlayAction.NEXT_GAME
+    assert buttons[1].enabled is True
+    font_size = selected_panel_size(
+        theme, layout, 2, line_count=5, status_line_count=3
+    )
+    font = theme.get_font(font_size)
+    blocks = player_block_rects(layout, theme, 2, font_size, line_count=5)
+    inner_width = panel_inner_width(layout, theme)
+    for player, block, wins_text in zip(
+        game.players, blocks, ["Wins: 1", "Wins: 0"]
+    ):
+        expected = expected_player_block(
+            player,
+            font,
+            theme,
+            assets,
+            inner_width,
+            block.height,
+            wins_text=wins_text,
+            wins_line_index=4,
+            dimmed=True,
+        )
+        inner = pygame.Rect(
+            block.x + 2, block.y + 2, block.width - 4, block.height - 4
+        )
+        expected_inner = pygame.Rect(
+            2, 2, block.width - 4, block.height - 4
+        )
+        assert pygame.image.tobytes(
+            surface.subsurface(inner), "RGB"
+        ) == pygame.image.tobytes(expected.subsurface(expected_inner), "RGB")
+
+
+def test_game_screen_series_next_game_click_advances_and_starts_fresh_game():
+    series = MatchSeries(("Alice", "Bob"), 0, MatchKind.NORMAL, seed=42)
+    settle_game(series.current_game, "Alice")
+    game = series.current_game
+    calls = []
+
+    def starter(config):
+        calls.append(config)
+        return series
+
+    config = default_config(names=("Alice", "Bob"), match=SetupMatch.NORMAL)
+    snapshot = SetupSnapshot(("Alice", "Bob"), 0, config)
+    screen, _theme, _assets, switches = make_render_screen()
+    screen.enter(GameStartPayload(game, starter, snapshot, series))
+    set_all_pending_input_state(screen)
+    screen._hover_pos = (10, 10)
+    screen._feedback_text = "old"
+    screen._feedback_time = 2.0
+    layout = compute_layout((1200, 800))
+    next_button = screen._overlay_buttons(layout)[0]
+
+    assert next_button.label == "Next Game"
+    assert next_button.enabled is True
+    click_center(screen, next_button.rect)
+
+    assert calls == []
+    assert series.wins == {"Alice": 1, "Bob": 0}
+    assert series.current_game_number == 2
+    assert screen._series is series
+    assert screen.game is series.current_game
+    assert screen.game is not game
+    assert screen.game.game_over is False
+    assert screen._overlay_visible() is False
+    assert_input_state_cleared(screen)
+    assert screen._hover_pos is None
+    assert screen._feedback_text == ""
+    assert screen._feedback_time == 0.0
+    assert switches == []
+    assert screen._starter is starter
+    assert screen._setup_snapshot is snapshot
+
+
+def test_game_screen_series_next_game_advance_failure_keeps_state_and_retries():
+    players = [make_player("Alice"), make_player("Bob")]
+    first_game = make_finished_game(
+        players, players[0], EndReason.FORCED_PASS
+    )
+    second_game = Game(Board(), [make_player("Alice"), make_player("Bob")], 0)
+
+    class FailingOnceSeries:
+        def __init__(self):
+            self.wins = {"Alice": 0, "Bob": 0}
+            self.wins_needed = 2
+            self.current_game_number = 1
+            self.current_game = first_game
+            self.calls = 0
+
+        def advance(self):
+            self.calls += 1
+            if self.calls == 1:
+                raise ValueError("not ready")
+            self.wins = {"Alice": 1, "Bob": 0}
+            self.current_game_number = 2
+            self.current_game = second_game
+
+    series = FailingOnceSeries()
+    calls = []
+
+    def starter(config):
+        calls.append(config)
+        return series
+
+    config = default_config(names=("Alice", "Bob"), match=SetupMatch.NORMAL)
+    snapshot = SetupSnapshot(("Alice", "Bob"), 0, config)
+    screen, _theme, _assets, switches = make_render_screen()
+    screen.enter(GameStartPayload(first_game, starter, snapshot, series))
+    set_all_pending_input_state(screen)
+    layout = compute_layout((1200, 800))
+    next_button = screen._overlay_buttons(layout)[0]
+
+    click_center(screen, next_button.rect)
+
+    assert series.calls == 1
+    assert series.wins == {"Alice": 0, "Bob": 0}
+    assert series.current_game_number == 1
+    assert series.current_game is first_game
+    assert screen.game is first_game
+    assert screen._overlay_visible() is True
+    assert screen._overlay_buttons(layout)[0].label == "Next Game"
+    assert screen.selected_index == 0
+    assert screen.dragging is True
+    assert screen.pending_action == PendingPlacement(0, (4, 5))
+    assert screen.wind_index == 0
+    assert screen.exchange_mode is True
+    assert calls == []
+    assert switches == []
+
+    click_center(screen, next_button.rect)
+
+    assert series.calls == 2
+    assert series.wins == {"Alice": 1, "Bob": 0}
+    assert series.current_game_number == 2
+    assert screen.game is second_game
+    assert screen._overlay_visible() is False
+    assert_input_state_cleared(screen)
+    assert calls == []
+    assert switches == []
+
+
+def test_game_screen_series_next_game_rejects_mismatched_player_series():
+    players = [make_player("Alice"), make_player("Bob")]
+    first_game = make_finished_game(
+        players, players[0], EndReason.FORCED_PASS
+    )
+    swapped_game = Game(
+        Board(), [make_player("Cara"), make_player("Dave")], 0
+    )
+
+    class SwappingSeries:
+        def __init__(self):
+            self.wins = {"Alice": 0, "Bob": 0}
+            self.wins_needed = 2
+            self.current_game_number = 1
+            self.current_game = first_game
+
+        def advance(self):
+            self.wins = {"Alice": 1, "Bob": 0}
+            self.current_game_number = 2
+            self.current_game = swapped_game
+
+    series = SwappingSeries()
+    config = default_config(names=("Alice", "Bob"), match=SetupMatch.NORMAL)
+    snapshot = SetupSnapshot(("Alice", "Bob"), 0, config)
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(GameStartPayload(first_game, lambda _config: series, snapshot, series))
+    layout = compute_layout((1200, 800))
+    next_button = screen._overlay_buttons(layout)[0]
+
+    click_center(screen, next_button.rect)
+
+    assert screen.game is first_game
+    assert screen._series is series
+    assert screen._overlay_visible() is True
+    screen.draw(pygame.Surface(layout.window_size), layout)
+
+
+def test_game_screen_series_tie_replay_shows_message_and_advances_game_number():
+    series = MatchSeries(("Alice", "Bob"), 0, MatchKind.NORMAL, seed=42)
+    game = series.current_game
+    for player in game.players:
+        player.pool.clear()
+        player.rack.clear()
+    settle_game(game, None)
+    calls = []
+
+    def starter(config):
+        calls.append(config)
+        return series
+
+    config = default_config(names=("Alice", "Bob"), match=SetupMatch.NORMAL)
+    snapshot = SetupSnapshot(("Alice", "Bob"), 0, config)
+    screen, _theme, _assets, switches = make_render_screen()
+    screen.enter(GameStartPayload(game, starter, snapshot, series))
+    layout = compute_layout((1200, 800))
+
+    assert screen._overlay_heading() == "Alice and Bob tie"
+    assert screen._overlay_reason() == (
+        "No moves remain. Alice and Bob have the fewest tiles left. "
+        "The game will be replayed. No score change."
+    )
+    assert screen._overlay_count_lines() == [
+        "Alice: 0 of 2 wins",
+        "Bob: 0 of 2 wins",
+    ]
+    next_button = screen._overlay_buttons(layout)[0]
+    assert next_button.label == "Next Game"
+    assert next_button.enabled is True
+
+    click_center(screen, next_button.rect)
+
+    assert series.wins == {"Alice": 0, "Bob": 0}
+    assert series.current_game_number == 2
+    assert screen.game is series.current_game
+    assert screen.game is not game
+    assert screen.game.game_over is False
+    assert screen._overlay_visible() is False
+    assert calls == []
+    assert switches == []
+
+
+def test_game_screen_series_completion_shows_winner_and_new_game_restarts():
+    series = MatchSeries(("Alice", "Bob"), 0, MatchKind.NORMAL, seed=42)
+    settle_game(series.current_game, "Alice")
+    series.advance()
+    game = series.current_game
+    settle_game(game, "Alice")
+    assert series.wins == {"Alice": 1, "Bob": 0}
+    new_series = MatchSeries(("Alice", "Bob"), 0, MatchKind.NORMAL, seed=99)
+    calls = []
+
+    def starter(config):
+        calls.append(config)
+        return new_series
+
+    config = default_config(
+        names=("Alice", "Bob"),
+        seed=42,
+        board=SetupBoard.SPIKE,
+        timed=SetupTimer.BLITZ,
+        match=SetupMatch.NORMAL,
+    )
+    snapshot = SetupSnapshot(("Alice", "Bob"), 0, config)
+    screen, _theme, _assets, switches = make_render_screen()
+    screen.enter(GameStartPayload(game, starter, snapshot, series))
+    set_all_pending_input_state(screen)
+    layout = compute_layout((1200, 800))
+
+    assert screen._series_pending_finished() is True
+    assert screen._overlay_heading() == "Alice wins the series"
+    assert screen._overlay_count_lines() == [
+        "Alice: 2 of 2 wins",
+        "Bob: 0 of 2 wins",
+    ]
+    new_button, return_button = screen._overlay_buttons(layout)
+    assert new_button.label == "New Game"
+    assert new_button.enabled is True
+    assert new_button.action is OverlayAction.NEW_GAME
+    assert return_button.label == "Return to Setup"
+
+    click_center(screen, new_button.rect)
+
+    assert calls == [dataclasses.replace(config, seed=None)]
+    assert series.wins == {"Alice": 1, "Bob": 0}
+    assert screen.game is new_series.current_game
+    assert screen._series is new_series
+    assert new_series.wins == {"Alice": 0, "Bob": 0}
+    assert new_series.current_game_number == 1
+    assert screen._setup_snapshot is snapshot
+    assert screen._starter is starter
+    assert screen._overlay_visible() is False
+    assert_input_state_cleared(screen)
+    assert switches == []
+
+
+def test_game_screen_series_new_game_rejects_invalid_starter_series():
+    series = MatchSeries(("Alice", "Bob"), 0, MatchKind.NORMAL, seed=42)
+    settle_game(series.current_game, "Alice")
+    series.advance()
+    game = series.current_game
+    settle_game(game, "Alice")
+    new_series = MatchSeries(("Alice", "Bob"), 0, MatchKind.NORMAL, seed=99)
+    invalid_result = SimpleNamespace(current_game=new_series.current_game)
+    calls = []
+
+    def starter(config):
+        calls.append(config)
+        return invalid_result
+
+    config = default_config(names=("Alice", "Bob"), match=SetupMatch.NORMAL)
+    snapshot = SetupSnapshot(("Alice", "Bob"), 0, config)
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(GameStartPayload(game, starter, snapshot, series))
+    layout = compute_layout((1200, 800))
+    new_button = screen._overlay_buttons(layout)[0]
+
+    click_center(screen, new_button.rect)
+
+    assert len(calls) == 1
+    assert screen.game is game
+    assert screen._series is series
+    assert screen._overlay_visible() is True
+    screen.draw(pygame.Surface(layout.window_size), layout)
+
+
+def test_game_screen_series_next_game_preserves_starting_player():
+    series = MatchSeries(("Alice", "Bob"), 1, MatchKind.NORMAL, seed=42)
+    game = series.current_game
+    assert game.current_player.name == "Bob"
+    settle_game(game, "Alice")
+    config = default_config(names=("Alice", "Bob"), match=SetupMatch.NORMAL)
+    snapshot = SetupSnapshot(("Alice", "Bob"), 1, config)
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(GameStartPayload(game, lambda _config: series, snapshot, series))
+    layout = compute_layout((1200, 800))
+    next_button = screen._overlay_buttons(layout)[0]
+
+    click_center(screen, next_button.rect)
+
+    assert series.wins == {"Alice": 1, "Bob": 0}
+    assert series.current_game_number == 2
+    assert screen.game is series.current_game
+    assert screen.game.current_player.name == "Bob"
+    assert screen.game.current_player_index == 1
+    assert series.current_game.current_player.name == "Bob"
+
+
+def test_game_screen_series_return_to_setup_never_advances_series():
+    series = MatchSeries(("Alice", "Bob"), 0, MatchKind.NORMAL, seed=42)
+    settle_game(series.current_game, "Alice")
+    series.advance()
+    game = series.current_game
+    settle_game(game, "Alice")
+    config = default_config(names=("Alice", "Bob"), match=SetupMatch.NORMAL)
+    snapshot = SetupSnapshot(("Alice", "Bob"), 0, config)
+    screen, _theme, _assets, switches = make_render_screen()
+    screen.enter(GameStartPayload(game, lambda _config: series, snapshot, series))
+    layout = compute_layout((1200, 800))
+    return_button = screen._overlay_buttons(layout)[1]
+
+    assert return_button.label == "Return to Setup"
+    assert return_button.enabled is True
+    click_center(screen, return_button.rect)
+
+    assert switches == [(ScreenId.SETUP, None)]
+    assert series.wins == {"Alice": 1, "Bob": 0}
+    assert series.current_game_number == 2
+    assert series.current_game is game
+    assert screen.game is game
+
+
+def test_game_screen_timed_series_shows_clock_then_wins_line():
+    game = make_stub_game_with_clock(
+        60.0, active_player_index=0, is_running=False
+    )
+    series = make_series_stub(
+        game,
+        wins={"Alice": 1, "Bob": 0},
+        wins_needed=2,
+        current_game_number=2,
+    )
+    config = default_config(names=("Alice", "Bob"), match=SetupMatch.NORMAL)
+    snapshot = SetupSnapshot(("Alice", "Bob"), 0, config)
+    screen, theme, assets, _switches = make_render_screen()
+    screen.enter(GameStartPayload(game, lambda _config: series, snapshot, series))
+    layout = compute_layout((1200, 800))
+    surface = pygame.Surface(layout.window_size)
+
+    screen.draw(surface, layout)
+
+    font_size = selected_panel_size(
+        theme, layout, 2, line_count=6, status_line_count=3
+    )
+    font = theme.get_font(font_size)
+    blocks = player_block_rects(layout, theme, 2, font_size, line_count=6)
+    assert blocks[0].height == 6 * font.get_linesize()
+    inner_width = panel_inner_width(layout, theme)
+    for index, (player, block, wins_text) in enumerate(
+        zip(game.players, blocks, ["Wins: 1", "Wins: 0"])
+    ):
+        expected = expected_player_block(
+            player,
+            font,
+            theme,
+            assets,
+            inner_width,
+            block.height,
+            clock_text="Clock: 1:00" if index == 0 else None,
+            wins_text=wins_text,
+            wins_line_index=5,
+        )
+        inner = pygame.Rect(
+            block.x + 2, block.y + 2, block.width - 4, block.height - 4
+        )
+        expected_inner = pygame.Rect(
+            2, 2, block.width - 4, block.height - 4
+        )
+        assert pygame.image.tobytes(
+            surface.subsurface(inner), "RGB"
+        ) == pygame.image.tobytes(expected.subsurface(expected_inner), "RGB")
+    assert_status_lines(
+        surface,
+        theme,
+        layout,
+        2,
+        ["Game 2. First to 2 wins.", "Next move: Free", ""],
+        line_count=6,
+        status_line_count=3,
+    )
 
 
 def test_setup_enter_resets_mode_defaults_and_hint_after_mode_changes():
