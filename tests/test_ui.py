@@ -14,9 +14,8 @@ import pytest
 
 from latice.assets import AssetLoader
 from latice.board import SUN_SQUARES, Board
-from latice.clock import ChessClock, ChessPreset, TimedMode, TurnTimer
+from latice.clock import ChessClock, ChessPreset, TurnTimer
 from latice.game import EndReason, Game, Outcome, Payment
-from latice.game_factory import SetupKind
 from latice.match import MatchKind, MatchSeries
 from latice.player import Player
 from latice.scoring import ScoringMode
@@ -26,6 +25,9 @@ from latice.ui.app import App, main
 from latice.ui.layout import GAP, Layout, compute_layout
 from latice.ui.manager import ScreenId, ScreenManager
 from latice.ui.screens import (
+    BOARD_OPTIONS,
+    MATCH_OPTIONS,
+    TIMER_OPTIONS,
     GameScreen,
     GameStartPayload,
     PendingExchange,
@@ -33,15 +35,12 @@ from latice.ui.screens import (
     PendingWindAction,
     ResultScreen,
     Screen,
-    BOARD_OPTIONS,
-    MATCH_OPTIONS,
     SetupBoard,
     SetupConfig,
     SetupMatch,
     SetupScreen,
     SetupSnapshot,
     SetupTimer,
-    TIMER_OPTIONS,
 )
 from latice.ui.theme import Theme
 
