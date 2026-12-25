@@ -1,0 +1,50 @@
+# Player guide
+
+## Setup
+
+Launching the game opens the setup screen. Choose 2, 3, or 4 players. Enter a non-empty name for each player, at most 40 characters, and make each name unique. Choose the starting player, board setup, timed mode, and match type. Press Start to begin. Chess clocks require exactly 2 players, and the setup screen shows an error otherwise.
+
+## How to play
+
+Goal: play your last tile to win at once, or hold the fewest tiles when no player has a legal move.
+
+On an empty board, the first tile goes on the centre Moon square. Each later tile must match every orthogonal neighbour by colour or shape. Sun squares and the Moon square are marked on the board.
+
+Each rack holds 5 tiles and refills from the pool at the end of the turn.
+
+Stones pay for extra moves in a turn after the first. Each extra placement or exchange costs 1 sunstone or 2 halfstones. Placing a tile normally awards 1 halfstone for 2 matching neighbours, 1 sunstone for 3 matching neighbours, and 2 sunstones for 4 matching neighbours. A placement on a sun square also awards 1 sunstone. Kiddie mode awards 1 halfstone for 1 matching neighbour and 1 sunstone for 2 or more matching neighbours. Sunstones above 3 are lost at the end of the turn.
+
+Playing a wind tile shifts one board tile one orthogonal square into an empty square and grants a free extra move. Buy Wind takes a wind tile from the discard pile for 3 sunstones, or 2 sunstones in a 4 player game, and needs an open rack slot. Kiddie mode has no wind tiles.
+
+Exchange swaps selected rack tiles for tiles from the pool and counts as a move in the turn.
+
+Playing your last tile wins at once. When no player has a legal move, the player with the fewest remaining tiles wins. A tie is possible when two or more players share the fewest tiles. A chess clock that runs out loses the game for that player. When the 1-minute turn timer runs out, the turn ends and the rack refills.
+
+In a match series, the game over overlay shows the wins so far, Next Game starts the next game, and a tied game is replayed with no score change. The series ends when a player reaches 1 win in a single game, 2 wins in a normal match, or 3 wins in a championship match.
+
+## Controls
+
+### Setup screen keyboard
+
+- Tab and Shift+Tab move focus between controls.
+- Arrow keys change the focused player count, starting player, or mode group.
+- Enter and Space advance focus, or press Start when Start has focus.
+- Keys 2, 3, and 4 set the player count when the count control has focus.
+- Backspace edits the focused name field, and typed text goes to that field.
+
+### Game screen mouse
+
+- Click a rack tile, then click a board square to place it. You can also drag a rack tile onto a board square.
+- Legal squares highlight while a tile is selected. Clicking the selected rack tile again deselects it.
+- Click End Turn to end your turn, or Exchange to start an exchange.
+- In exchange mode, click rack tiles to select or deselect them, then click Confirm to exchange or Cancel to leave exchange mode. Confirm is disabled until you select at least one tile.
+- Click Buy Wind to buy a wind tile. The button shows its sunstone cost, such as `Buy Wind (3)`.
+- Click a wind tile in the rack to enter wind mode. Click a source board tile, then click a legal destination square. Click the same wind tile again or click Cancel to leave wind mode.
+- When a move after the first in a turn needs stones, the panel shows 1 Sunstone, 2 Halfstones, and Cancel with the available counts. Click a payment to complete the pending placement, exchange, or wind shift, or click Cancel to cancel it.
+- Right-click or Esc cancels the current selection, exchange mode, wind mode, or pending payment. Losing window focus also cancels.
+
+### Game over overlay
+
+- New Game starts a fresh game with the same setup.
+- Next Game appears in an unfinished match series and starts the next game.
+- Return to Setup returns to the setup screen.
