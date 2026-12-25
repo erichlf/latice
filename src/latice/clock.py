@@ -196,8 +196,6 @@ class TimedMode(Enum):
     BULLET = auto()
 
     def make_clock(self) -> TurnTimer | ChessClock | None:
-        if not isinstance(self, TimedMode):
-            raise TypeError("timed mode must be a TimedMode")
         if self is TimedMode.NONE:
             return None
         if self is TimedMode.TURN_TIMER:

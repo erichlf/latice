@@ -421,8 +421,6 @@ def test_kiddie_factory_game_wind_buyback_cost_and_empty_discard(player_count, c
 
 
 def test_timed_mode_members():
-    from latice.clock import TimedMode
-
     assert [member.name for member in TimedMode] == [
         "NONE",
         "TURN_TIMER",

@@ -26,6 +26,7 @@ from latice.ui.layout import GAP, Layout, compute_layout
 from latice.ui.manager import ScreenId, ScreenManager
 from latice.ui.screens import (
     BOARD_OPTIONS,
+    HINT_FONT_SIZE,
     MATCH_OPTIONS,
     TIMER_OPTIONS,
     GameScreen,
@@ -6505,66 +6506,109 @@ def test_setup_mode_group_return_and_space_advance_focus(
         assert screen.focused_control == next_control
 
 
-@pytest.mark.parametrize(
-    ("board", "tokens"),
-    [
-        (SetupBoard.STANDARD, ("Standard",)),
-        (SetupBoard.TOURNAMENT, ("Tournament-style",)),
-        (SetupBoard.KIDDIE, ("one-move turns", "no wind tiles")),
-        (SetupBoard.FAST_START, ("9 pre-placed tiles", "1 sunstone")),
-        (
-            SetupBoard.SPIKE,
-            ("21 pre-placed tiles", "1 sunstone", "1 halfstone"),
-        ),
-        (SetupBoard.ENDGAME, ("33 pre-placed tiles", "2 sunstones")),
-    ],
-)
-def test_setup_board_hint_names_selected_effect(board, tokens):
+BOARD_HINT_TOKENS = {
+    SetupBoard.STANDARD: ("Standard", "standard scoring"),
+    SetupBoard.TOURNAMENT: ("Tournament-style", "dealt evenly"),
+    SetupBoard.KIDDIE: ("one-move turns", "no wind tiles"),
+    SetupBoard.FAST_START: ("9 pre-placed tiles", "1 sunstone"),
+    SetupBoard.SPIKE: ("21 pre-placed tiles", "1 sunstone", "1 halfstone"),
+    SetupBoard.ENDGAME: ("33 pre-placed tiles", "2 sunstones"),
+}
+MATCH_HINT_TOKENS = {
+    SetupMatch.SINGLE: ("1 win",),
+    SetupMatch.NORMAL: ("2 wins",),
+    SetupMatch.CHAMPIONSHIP: ("3 wins",),
+}
+
+
+def timed_hint_tokens(timed):
+    if timed is SetupTimer.NONE:
+        return ("No timer",)
+    if timed is SetupTimer.TURN_TIMER:
+        return (f"{TurnTimer.duration_seconds} seconds",)
+    preset = ChessPreset[timed.name]
+    return (
+        f"{preset.initial_seconds} seconds",
+        f"{preset.increment_seconds}-second increment",
+    )
+
+
+@pytest.mark.parametrize("board", list(SetupBoard))
+def test_setup_board_hint_names_selected_effect(board):
     screen, _ = make_setup_screen()
 
     click_center(screen, screen._board_rects[BOARD_OPTIONS.index(board)])
 
     assert screen.board is board
-    for token in tokens:
+    for token in BOARD_HINT_TOKENS[board]:
         assert token in screen.hint_message
 
 
-@pytest.mark.parametrize(
-    ("timed", "tokens"),
-    [
-        (SetupTimer.NONE, ("No timer",)),
-        (SetupTimer.TURN_TIMER, ("60 seconds",)),
-        (SetupTimer.REGULATION, ("300 seconds", "6-second increment")),
-        (SetupTimer.BLITZ, ("180 seconds", "5-second increment")),
-        (SetupTimer.BULLET, ("90 seconds", "4-second increment")),
-    ],
-)
-def test_setup_timed_hint_names_selected_effect(timed, tokens):
+@pytest.mark.parametrize("timed", list(SetupTimer))
+def test_setup_timed_hint_names_selected_effect(timed):
     screen, _ = make_setup_screen()
 
     click_center(screen, screen._timed_rects[TIMER_OPTIONS.index(timed)])
 
     assert screen.timed is timed
-    for token in tokens:
+    for token in timed_hint_tokens(timed):
         assert token in screen.hint_message
 
 
-@pytest.mark.parametrize(
-    ("match", "tokens"),
-    [
-        (SetupMatch.SINGLE, ("1 win",)),
-        (SetupMatch.NORMAL, ("2 wins",)),
-        (SetupMatch.CHAMPIONSHIP, ("3 wins",)),
-    ],
-)
-def test_setup_match_hint_names_selected_effect(match, tokens):
+@pytest.mark.parametrize("match", list(SetupMatch))
+def test_setup_match_hint_names_selected_effect(match):
     screen, _ = make_setup_screen()
 
     click_center(screen, screen._match_rects[MATCH_OPTIONS.index(match)])
 
     assert screen.match is match
-    for token in tokens:
+    for token in MATCH_HINT_TOKENS[match]:
         assert token in screen.hint_message
+
+
+@pytest.mark.parametrize("size", [(800, 600), (1200, 800)])
+def test_setup_hint_renders_in_full_and_names_each_selected_effect(size):
+    pygame.font.init()
+    theme = Theme()
+    hint_font = theme.get_font(HINT_FONT_SIZE)
+    for board in BOARD_OPTIONS:
+        for timed in TIMER_OPTIONS:
+            for match in MATCH_OPTIONS:
+                screen, _ = make_setup_screen()
+                screen.board = board
+                screen.timed = timed
+                screen.match = match
+                screen.hint_message = screen._build_hint()
+                surface, _layout = draw_screen(screen, size)
+                rect = screen._hint_rect
+                assert (
+                    hint_font.size(screen.hint_message)[0] <= rect.width - 4
+                )
+                assert (
+                    Screen._fit_text(
+                        hint_font, screen.hint_message, rect.width - 4
+                    )
+                    == screen.hint_message
+                )
+                expected = pygame.Surface(rect.size)
+                expected.fill(theme.background)
+                rendered = hint_font.render(
+                    screen.hint_message, True, theme.text
+                )
+                expected.blit(
+                    rendered,
+                    (4, rect.height // 2 - rendered.get_height() // 2),
+                )
+                assert pygame.image.tobytes(
+                    surface.subsurface(rect), "RGB"
+                ) == pygame.image.tobytes(expected, "RGB")
+                tokens = (
+                    *BOARD_HINT_TOKENS[board],
+                    *timed_hint_tokens(timed),
+                    *MATCH_HINT_TOKENS[match],
+                )
+                for token in tokens:
+                    assert token in screen.hint_message
 
 
 @pytest.mark.parametrize("option", list(SetupBoard))

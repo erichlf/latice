@@ -49,6 +49,7 @@ ERROR_HEIGHT = 20
 ERROR_GAP = 26
 HINT_HEIGHT = 16
 HINT_GAP = 3
+HINT_FONT_SIZE = 14
 PANEL_FONT_SIZES = (24, 22, 20, 18, 16, 14, 12, 10)
 OVERLAY_CARD_WIDTH = 480
 OVERLAY_CARD_HEIGHT = 260
@@ -261,38 +262,57 @@ MATCH_LABELS = {
     SetupMatch.CHAMPIONSHIP: "Championship match",
 }
 
+# Copies preset tile/stone counts, timer values, and match win targets from
+# the engine. Keep in sync: UI modules intentionally do not import rules
+# modules.
 BOARD_HINTS = {
-    SetupBoard.STANDARD: "Standard board: empty board, standard scoring.",
-    SetupBoard.TOURNAMENT: (
-        "Tournament-style board: color and wind tiles dealt evenly."
-    ),
-    SetupBoard.KIDDIE: "Kiddie board: one-move turns, no wind tiles.",
-    SetupBoard.FAST_START: (
-        "Fast Start board: 9 pre-placed tiles, 1 sunstone each."
-    ),
+    SetupBoard.STANDARD: "Standard board: empty, standard scoring.",
+    SetupBoard.TOURNAMENT: "Tournament-style: color/wind dealt evenly.",
+    SetupBoard.KIDDIE: "Kiddie: one-move turns, no wind tiles.",
+    SetupBoard.FAST_START: "Fast Start: 9 pre-placed tiles, 1 sunstone each.",
     SetupBoard.SPIKE: (
-        "Spike board: 21 pre-placed tiles, 1 sunstone and 1 halfstone each."
+        "Spike: 21 pre-placed tiles, 1 sunstone + 1 halfstone each."
     ),
-    SetupBoard.ENDGAME: (
-        "Endgame board: 33 pre-placed tiles, 2 sunstones each."
-    ),
+    SetupBoard.ENDGAME: "Endgame: 33 pre-placed tiles, 2 sunstones each.",
 }
 TIMER_HINTS = {
     SetupTimer.NONE: "No timer.",
     SetupTimer.TURN_TIMER: "Turn timer: 60 seconds per turn.",
     SetupTimer.REGULATION: (
-        "Regulation chess clock: 300 seconds plus 6-second increment."
+        "Regulation chess clock: 300 seconds + 6-second increment."
     ),
-    SetupTimer.BLITZ: "Blitz chess clock: 180 seconds plus 5-second increment.",
-    SetupTimer.BULLET: (
-        "Bullet chess clock: 90 seconds plus 4-second increment."
-    ),
+    SetupTimer.BLITZ: "Blitz chess clock: 180 seconds + 5-second increment.",
+    SetupTimer.BULLET: "Bullet chess clock: 90 seconds + 4-second increment.",
 }
 MATCH_HINTS = {
     SetupMatch.SINGLE: "Single game: 1 win.",
-    SetupMatch.NORMAL: "Normal match: 2 wins needed.",
-    SetupMatch.CHAMPIONSHIP: "Championship match: 3 wins needed.",
+    SetupMatch.NORMAL: "Normal match: 2 wins.",
+    SetupMatch.CHAMPIONSHIP: "Championship match: 3 wins.",
 }
+
+
+@dataclass(frozen=True)
+class _ModeGroup:
+    control: str
+    attribute: str
+    heading: str
+    options: tuple[Enum, ...]
+    labels: dict[Enum, str]
+    hints: dict[Enum, str]
+
+
+_MODE_GROUPS = (
+    _ModeGroup(
+        "board", "board", "Board setup", BOARD_OPTIONS, BOARD_LABELS, BOARD_HINTS
+    ),
+    _ModeGroup(
+        "timed", "timed", "Timed mode", TIMER_OPTIONS, TIMER_LABELS, TIMER_HINTS
+    ),
+    _ModeGroup(
+        "match", "match", "Match type", MATCH_OPTIONS, MATCH_LABELS, MATCH_HINTS
+    ),
+)
+_MODE_GROUPS_BY_CONTROL = {group.control: group for group in _MODE_GROUPS}
 
 
 @dataclass(frozen=True)
@@ -321,6 +341,25 @@ class GameStartPayload:
     starter: Starter
     snapshot: SetupSnapshot
     series: object | None = None
+
+
+def _unpack_starter_result(
+    config: SetupConfig, result: object
+) -> tuple[object, object | None]:
+    """Return the playable game and optional series from a starter result.
+
+    Contract violations raise TypeError; callers that must preserve existing
+    state (the Game screen New Game action) catch failures around it.
+    """
+    if config.match is SetupMatch.SINGLE:
+        if result is None:
+            raise TypeError("starter result must be a game")
+        return result, None
+    series = result
+    game = getattr(series, "current_game", None)
+    if game is None:
+        raise TypeError("starter result must be a series with a current game")
+    return game, series
 
 
 @dataclass(frozen=True)
@@ -455,11 +494,8 @@ class SetupScreen(Screen):
 
     def _build_hint(self) -> str:
         return " ".join(
-            (
-                BOARD_HINTS[self.board],
-                TIMER_HINTS[self.timed],
-                MATCH_HINTS[self.match],
-            )
+            group.hints[getattr(self, group.attribute)]
+            for group in _MODE_GROUPS
         )
 
     def _reset_form(self) -> None:
@@ -467,9 +503,8 @@ class SetupScreen(Screen):
         for slot in range(1, 5):
             self._set_name(slot, f"Player {slot}")
         self.starting_player_index = 0
-        self.board = SetupBoard.STANDARD
-        self.timed = SetupTimer.NONE
-        self.match = SetupMatch.SINGLE
+        for group in _MODE_GROUPS:
+            setattr(self, group.attribute, group.options[0])
         self.error_message = None
         self.hint_message = self._build_hint()
         self.focused_control = "name_1"
@@ -528,26 +563,14 @@ class SetupScreen(Screen):
         else:
             self._starting_rect = pygame.Rect(form.left, radio_top, RADIO_WIDTH, 0)
             mode_top = radio_top + MODE_TOP_GAP
-        (
-            self._board_heading_rect,
-            self._board_rects,
-            self._board_group_rect,
-            board_bottom,
-        ) = self._mode_group_rects(form.left, mode_top, len(BOARD_OPTIONS))
-        timed_top = board_bottom + MODE_GROUP_GAP
-        (
-            self._timed_heading_rect,
-            self._timed_rects,
-            self._timed_group_rect,
-            timed_bottom,
-        ) = self._mode_group_rects(form.left, timed_top, len(TIMER_OPTIONS))
-        match_top = timed_bottom + MODE_GROUP_GAP
-        (
-            self._match_heading_rect,
-            self._match_rects,
-            self._match_group_rect,
-            _match_bottom,
-        ) = self._mode_group_rects(form.left, match_top, len(MATCH_OPTIONS))
+        for group in _MODE_GROUPS:
+            heading_rect, rects, group_rect, mode_top = self._mode_group_rects(
+                form.left, mode_top, len(group.options)
+            )
+            setattr(self, f"_{group.control}_heading_rect", heading_rect)
+            setattr(self, f"_{group.control}_rects", rects)
+            setattr(self, f"_{group.control}_group_rect", group_rect)
+            mode_top += MODE_GROUP_GAP
         self._start_rect = pygame.Rect(
             form.left,
             form.bottom - START_BUTTON_HEIGHT,
@@ -596,24 +619,10 @@ class SetupScreen(Screen):
         )
         return heading_rect, rects, group_rect, bottom
 
-    def _set_board(self, board: SetupBoard) -> None:
-        if board is self.board:
+    def _set_mode(self, group: _ModeGroup, value: Enum) -> None:
+        if value is getattr(self, group.attribute):
             return
-        self.board = board
-        self.error_message = None
-        self.hint_message = self._build_hint()
-
-    def _set_timed(self, timed: SetupTimer) -> None:
-        if timed is self.timed:
-            return
-        self.timed = timed
-        self.error_message = None
-        self.hint_message = self._build_hint()
-
-    def _set_match(self, match: SetupMatch) -> None:
-        if match is self.match:
-            return
-        self.match = match
+        setattr(self, group.attribute, value)
         self.error_message = None
         self.hint_message = self._build_hint()
 
@@ -729,12 +738,7 @@ class SetupScreen(Screen):
             self.match,
         )
         result = self.starter(config)
-        if self.match is SetupMatch.SINGLE:
-            game = result
-            series = None
-        else:
-            series = result
-            game = series.current_game
+        game, series = _unpack_starter_result(config, result)
         snapshot = SetupSnapshot(names, self.starting_player_index, config)
         self.switch_to(
             ScreenId.GAME,
@@ -773,7 +777,7 @@ class SetupScreen(Screen):
                 )
             elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
                 self._advance_focus()
-        elif self.focused_control in ("board", "timed", "match"):
+        elif self.focused_control in _MODE_GROUPS_BY_CONTROL:
             if event.key in (pygame.K_RETURN, pygame.K_SPACE):
                 self._advance_focus()
                 return
@@ -783,19 +787,12 @@ class SetupScreen(Screen):
                 delta = 1
             else:
                 return
-            if self.focused_control == "board":
-                options: tuple[Enum, ...] = BOARD_OPTIONS
-                selected: Enum = self.board
-                setter = self._set_board
-            elif self.focused_control == "timed":
-                options = TIMER_OPTIONS
-                selected = self.timed
-                setter = self._set_timed
-            else:
-                options = MATCH_OPTIONS
-                selected = self.match
-                setter = self._set_match
-            setter(options[(options.index(selected) + delta) % len(options)])
+            group = _MODE_GROUPS_BY_CONTROL[self.focused_control]
+            options = group.options
+            selected = getattr(self, group.attribute)
+            self._set_mode(
+                group, options[(options.index(selected) + delta) % len(options)]
+            )
         elif self.focused_control == "start":
             if event.key in (pygame.K_RETURN, pygame.K_SPACE):
                 self._attempt_start()
@@ -830,21 +827,13 @@ class SetupScreen(Screen):
                 self._set_starting_index(index)
                 self._set_focus("starting")
                 return
-        for index, rect in enumerate(self._board_rects):
-            if rect.collidepoint(pos):
-                self._set_board(BOARD_OPTIONS[index])
-                self._set_focus("board")
-                return
-        for index, rect in enumerate(self._timed_rects):
-            if rect.collidepoint(pos):
-                self._set_timed(TIMER_OPTIONS[index])
-                self._set_focus("timed")
-                return
-        for index, rect in enumerate(self._match_rects):
-            if rect.collidepoint(pos):
-                self._set_match(MATCH_OPTIONS[index])
-                self._set_focus("match")
-                return
+        for group in _MODE_GROUPS:
+            rects = getattr(self, f"_{group.control}_rects")
+            for index, rect in enumerate(rects):
+                if rect.collidepoint(pos):
+                    self._set_mode(group, group.options[index])
+                    self._set_focus(group.control)
+                    return
         if self._start_rect.collidepoint(pos):
             self._attempt_start()
 
@@ -852,20 +841,19 @@ class SetupScreen(Screen):
         self,
         surface: pygame.Surface,
         font: pygame.font.Font,
+        group: _ModeGroup,
         heading_rect: pygame.Rect,
-        heading: str,
         rects: list[pygame.Rect],
-        options: tuple[Enum, ...],
-        labels: dict[Enum, str],
-        selected: Enum,
         group_rect: pygame.Rect,
-        control: str,
     ) -> None:
         accent = self.theme.accent
         text_color = self.theme.text
         heading_font = self.theme.get_font(20)
-        self._blit_text(surface, heading_font, heading, text_color, heading_rect)
-        for option, rect in zip(options, rects):
+        self._blit_text(
+            surface, heading_font, group.heading, text_color, heading_rect
+        )
+        selected = getattr(self, group.attribute)
+        for option, rect in zip(group.options, rects):
             is_selected = option is selected
             color = accent if is_selected else text_color
             marker = pygame.Rect(
@@ -880,7 +868,7 @@ class SetupScreen(Screen):
             self._blit_text(
                 surface,
                 font,
-                labels[option],
+                group.labels[option],
                 color,
                 pygame.Rect(
                     rect.x + RADIO_TEXT_OFFSET,
@@ -889,7 +877,7 @@ class SetupScreen(Screen):
                     rect.height,
                 ),
             )
-        if self.focused_control == control:
+        if self.focused_control == group.control:
             pygame.draw.rect(surface, accent, group_rect, width=2)
 
     def draw(self, surface: pygame.Surface, layout: Layout) -> None:
@@ -951,46 +939,23 @@ class SetupScreen(Screen):
         if self.focused_control == "starting":
             pygame.draw.rect(surface, accent, self._starting_rect, width=2)
 
-        self._draw_mode_group(
-            surface,
-            font,
-            self._board_heading_rect,
-            "Board setup",
-            self._board_rects,
-            BOARD_OPTIONS,
-            BOARD_LABELS,
-            self.board,
-            self._board_group_rect,
-            "board",
-        )
-        self._draw_mode_group(
-            surface,
-            font,
-            self._timed_heading_rect,
-            "Timed mode",
-            self._timed_rects,
-            TIMER_OPTIONS,
-            TIMER_LABELS,
-            self.timed,
-            self._timed_group_rect,
-            "timed",
-        )
-        self._draw_mode_group(
-            surface,
-            font,
-            self._match_heading_rect,
-            "Match type",
-            self._match_rects,
-            MATCH_OPTIONS,
-            MATCH_LABELS,
-            self.match,
-            self._match_group_rect,
-            "match",
-        )
+        for group in _MODE_GROUPS:
+            self._draw_mode_group(
+                surface,
+                font,
+                group,
+                getattr(self, f"_{group.control}_heading_rect"),
+                getattr(self, f"_{group.control}_rects"),
+                getattr(self, f"_{group.control}_group_rect"),
+            )
 
         if self.hint_message:
             self._blit_text(
-                surface, font, self.hint_message, text_color, self._hint_rect
+                surface,
+                self.theme.get_font(HINT_FONT_SIZE),
+                self.hint_message,
+                text_color,
+                self._hint_rect,
             )
 
         if self.error_message:
@@ -1301,14 +1266,7 @@ class GameScreen(Screen):
         try:
             config = replace(snapshot.config, seed=None)
             result = starter(config)
-            if config.match is SetupMatch.SINGLE:
-                new_game = result
-                new_series = None
-            else:
-                new_series = result
-                new_game = getattr(result, "current_game", None)
-            if new_game is None:
-                return
+            new_game, new_series = _unpack_starter_result(config, result)
             self._validate_game_payload(new_game)
         except Exception:  # noqa: BLE001 - starter/validation failure must not crash
             return
