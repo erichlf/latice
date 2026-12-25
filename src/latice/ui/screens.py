@@ -1446,6 +1446,7 @@ class GameScreen(Screen):
             if new_game is None:
                 raise TypeError("series current_game must not be None")
             self._validate_game_payload(new_game)
+            self._validate_series(series, new_game)
         except Exception:  # noqa: BLE001 - advance/validation failure must not crash
             return
         self.game = new_game  # type: ignore[assignment]
@@ -1461,6 +1462,8 @@ class GameScreen(Screen):
             result = starter(config)
             new_game, new_series = _unpack_starter_result(config, result)
             self._validate_game_payload(new_game)
+            if new_series is not None:
+                self._validate_series(new_series, new_game)
         except Exception:  # noqa: BLE001 - starter/validation failure must not crash
             return
         self.game = new_game  # type: ignore[assignment]

@@ -7411,6 +7411,43 @@ def test_game_screen_series_next_game_advance_failure_keeps_state_and_retries():
     assert switches == []
 
 
+def test_game_screen_series_next_game_rejects_mismatched_player_series():
+    players = [make_player("Alice"), make_player("Bob")]
+    first_game = make_finished_game(
+        players, players[0], EndReason.FORCED_PASS
+    )
+    swapped_game = Game(
+        Board(), [make_player("Cara"), make_player("Dave")], 0
+    )
+
+    class SwappingSeries:
+        def __init__(self):
+            self.wins = {"Alice": 0, "Bob": 0}
+            self.wins_needed = 2
+            self.current_game_number = 1
+            self.current_game = first_game
+
+        def advance(self):
+            self.wins = {"Alice": 1, "Bob": 0}
+            self.current_game_number = 2
+            self.current_game = swapped_game
+
+    series = SwappingSeries()
+    config = default_config(names=("Alice", "Bob"), match=SetupMatch.NORMAL)
+    snapshot = SetupSnapshot(("Alice", "Bob"), 0, config)
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(GameStartPayload(first_game, lambda _config: series, snapshot, series))
+    layout = compute_layout((1200, 800))
+    next_button = screen._overlay_buttons(layout)[0]
+
+    click_center(screen, next_button.rect)
+
+    assert screen.game is first_game
+    assert screen._series is series
+    assert screen._overlay_visible() is True
+    screen.draw(pygame.Surface(layout.window_size), layout)
+
+
 def test_game_screen_series_tie_replay_shows_message_and_advances_game_number():
     series = MatchSeries(("Alice", "Bob"), 0, MatchKind.NORMAL, seed=42)
     game = series.current_game
@@ -7507,6 +7544,36 @@ def test_game_screen_series_completion_shows_winner_and_new_game_restarts():
     assert screen._overlay_visible() is False
     assert_input_state_cleared(screen)
     assert switches == []
+
+
+def test_game_screen_series_new_game_rejects_invalid_starter_series():
+    series = MatchSeries(("Alice", "Bob"), 0, MatchKind.NORMAL, seed=42)
+    settle_game(series.current_game, "Alice")
+    series.advance()
+    game = series.current_game
+    settle_game(game, "Alice")
+    new_series = MatchSeries(("Alice", "Bob"), 0, MatchKind.NORMAL, seed=99)
+    invalid_result = SimpleNamespace(current_game=new_series.current_game)
+    calls = []
+
+    def starter(config):
+        calls.append(config)
+        return invalid_result
+
+    config = default_config(names=("Alice", "Bob"), match=SetupMatch.NORMAL)
+    snapshot = SetupSnapshot(("Alice", "Bob"), 0, config)
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(GameStartPayload(game, starter, snapshot, series))
+    layout = compute_layout((1200, 800))
+    new_button = screen._overlay_buttons(layout)[0]
+
+    click_center(screen, new_button.rect)
+
+    assert len(calls) == 1
+    assert screen.game is game
+    assert screen._series is series
+    assert screen._overlay_visible() is True
+    screen.draw(pygame.Surface(layout.window_size), layout)
 
 
 def test_game_screen_series_next_game_preserves_starting_player():
