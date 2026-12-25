@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from enum import Enum, auto
@@ -81,6 +82,8 @@ STATUS_LINE_COUNT = 2
 RACK_SLOT_COUNT = 5
 PLAYER_BLOCK_LINES = 4
 STONE_LINE_INDEX = PLAYER_BLOCK_LINES - 1
+TIMED_PLAYER_BLOCK_LINES = PLAYER_BLOCK_LINES + 1
+CLOCK_LINE_INDEX = PLAYER_BLOCK_LINES
 # Copies SUN_SQUARES and MOON_SQUARE from latice.board. Keep in sync:
 # UI modules intentionally do not import rules modules.
 LOCAL_MOON_SQUARE = (4, 4)
@@ -143,6 +146,15 @@ class OutcomeProtocol(Protocol):
     reason: OutcomeReasonProtocol
 
 
+class ClockProtocol(Protocol):
+    remaining_seconds: float | Sequence[float]
+    active_player_index: int | None
+    active_player: PlayerProtocol | None
+    is_running: bool
+    expired_player: PlayerProtocol | None
+    increment_seconds: int | None
+
+
 class GameProtocol(Protocol):
     board: BoardProtocol
     players: Sequence[PlayerProtocol]
@@ -152,6 +164,8 @@ class GameProtocol(Protocol):
     is_next_move_free: bool
     free_moves_remaining: int
     wind_buyback_cost: int
+    # Payloads may omit clock/update_clock at runtime (untimed games).
+    clock: ClockProtocol | None
 
     def place_tile(
         self,
@@ -181,6 +195,9 @@ class GameProtocol(Protocol):
     def buy_back_wind(self) -> None: ...
 
     def can_buy_back_wind(self) -> bool: ...
+
+    # Optional at runtime: payloads may omit update_clock when untimed.
+    def update_clock(self) -> bool: ...
 
 
 class PanelAction(Enum):
@@ -1014,6 +1031,64 @@ class GameScreen(Screen):
                 raise TypeError(f"game payload {label} {attr} must be an int")
 
     @staticmethod
+    def _validate_clock(clock: object, player_count: int) -> None:
+        for attr in (
+            "remaining_seconds",
+            "active_player_index",
+            "active_player",
+            "is_running",
+            "expired_player",
+            "increment_seconds",
+        ):
+            if not hasattr(clock, attr):
+                raise TypeError(f"game payload clock must provide {attr}")
+        remaining = clock.remaining_seconds
+        if isinstance(remaining, (tuple, list)):
+            if len(remaining) != 2:
+                raise TypeError(
+                    "game payload clock remaining_seconds must have "
+                    "two banks"
+                )
+            for bank in remaining:
+                if isinstance(bank, bool) or not isinstance(
+                    bank, (int, float)
+                ):
+                    raise TypeError(
+                        "game payload clock remaining_seconds must be "
+                        "numbers"
+                    )
+        elif isinstance(remaining, bool) or not isinstance(
+            remaining, (int, float)
+        ):
+            raise TypeError(
+                "game payload clock remaining_seconds must be a number "
+                "or two numbers"
+            )
+        active_index = clock.active_player_index
+        if active_index is not None and (
+            isinstance(active_index, bool)
+            or not isinstance(active_index, int)
+            or not 0 <= active_index < player_count
+        ):
+            raise TypeError(
+                "game payload clock active_player_index must be an int "
+                "in range or None"
+            )
+        for attr in ("active_player", "expired_player"):
+            value = getattr(clock, attr)
+            if value is not None:
+                GameScreen._validate_player(value, f"clock {attr}")
+        if not isinstance(clock.is_running, bool):
+            raise TypeError("game payload clock is_running must be a bool")
+        increment = clock.increment_seconds
+        if increment is not None and (
+            isinstance(increment, bool) or not isinstance(increment, int)
+        ):
+            raise TypeError(
+                "game payload clock increment_seconds must be an int or None"
+            )
+
+    @staticmethod
     def _validate_game_payload(payload: object | None) -> None:
         if payload is None:
             return
@@ -1057,6 +1132,13 @@ class GameScreen(Screen):
         if not hasattr(payload, "current_player"):
             raise TypeError("game payload must provide current_player")
         GameScreen._validate_player(payload.current_player, "current_player")
+        clock = getattr(payload, "clock", None)
+        if clock is not None:
+            GameScreen._validate_clock(clock, len(players))
+            if not callable(getattr(payload, "update_clock", None)):
+                raise TypeError(
+                    "game payload must provide a callable update_clock"
+                )
         if not hasattr(payload, "outcome"):
             raise TypeError("game payload must provide outcome")
         outcome = payload.outcome
@@ -1178,6 +1260,23 @@ class GameScreen(Screen):
         outcome = game.outcome
         if getattr(outcome.reason, "name", None) == REASON_IMMEDIATE_WIN:
             return f"{outcome.winner.name} ran out of tiles."
+        if getattr(outcome.reason, "name", None) == REASON_TIMEOUT:
+            clock = getattr(game, "clock", None)
+            loser = None
+            if clock is not None:
+                loser = clock.expired_player
+            if loser is None:
+                loser = next(
+                    (
+                        player
+                        for player in game.players
+                        if player is not outcome.winner
+                    ),
+                    None,
+                )
+            if loser is None:
+                return "Time ran out."
+            return f"{loser.name}'s time ran out."
         if outcome.winner is not None:
             return (
                 f"No moves remain. {outcome.winner.name} has the fewest "
@@ -1281,6 +1380,22 @@ class GameScreen(Screen):
             self._feedback_time -= dt
             if self._feedback_time <= 0:
                 self._clear_feedback()
+        game = self.game
+        if game is None or game.game_over or self._overlay_visible():
+            return
+        clock = getattr(game, "clock", None)
+        if clock is None:
+            return
+        is_chess = isinstance(clock.remaining_seconds, (tuple, list))
+        timed_out_name = game.current_player.name
+        if not game.update_clock():
+            return
+        self._cancel()
+        if is_chess or game.game_over:
+            return
+        self._set_feedback(
+            f"{timed_out_name}'s turn timed out. Rack refilled."
+        )
 
     def _set_feedback(self, text: str) -> None:
         self._feedback_text = text
@@ -1920,8 +2035,38 @@ class GameScreen(Screen):
                     surface, self.theme.accent, slot, width=4
                 )
 
+    @staticmethod
+    def _format_clock_time(remaining: float) -> str:
+        total = max(0, math.ceil(remaining))
+        minutes, seconds = divmod(total, 60)
+        return f"{minutes}:{seconds:02d}"
+
+    @staticmethod
+    def _clock_line(
+        clock: ClockProtocol, player_index: int
+    ) -> tuple[str, bool]:
+        remaining = clock.remaining_seconds
+        if isinstance(remaining, (tuple, list)):
+            text = (
+                "Clock: "
+                + GameScreen._format_clock_time(remaining[player_index])
+            )
+            increment = clock.increment_seconds
+            if isinstance(increment, int) and not isinstance(increment, bool):
+                text += f" +{increment}s"
+            return text, clock.active_player_index == player_index
+        if clock.active_player_index == player_index:
+            return (
+                f"Clock: {GameScreen._format_clock_time(remaining)}",
+                True,
+            )
+        return "", False
+
     def _select_panel_font_size(
-        self, layout: Layout, player_count: int
+        self,
+        layout: Layout,
+        player_count: int,
+        line_count: int = PLAYER_BLOCK_LINES,
     ) -> int:
         for size in PANEL_FONT_SIZES:
             linesize = self.theme.get_font(size).get_linesize()
@@ -1932,7 +2077,7 @@ class GameScreen(Screen):
                 - 2 * self.theme.gap
             )
             required = (
-                player_count * (PLAYER_BLOCK_LINES * linesize)
+                player_count * (line_count * linesize)
                 + (player_count - 1) * self.theme.gap
             )
             if required <= area:
@@ -1970,6 +2115,9 @@ class GameScreen(Screen):
         player: PlayerProtocol,
         font: pygame.font.Font,
         linesize: int,
+        *,
+        clock_text: str = "",
+        clock_color: tuple[int, int, int] | None = None,
     ) -> None:
         lines = [
             player.name,
@@ -2012,6 +2160,20 @@ class GameScreen(Screen):
             stone_line,
             linesize,
         )
+        if clock_text:
+            clock_line = pygame.Rect(
+                block.x,
+                block.y + CLOCK_LINE_INDEX * linesize,
+                block.width,
+                linesize,
+            )
+            self._blit_text(
+                surface,
+                font,
+                clock_text,
+                self.theme.text if clock_color is None else clock_color,
+                clock_line,
+            )
 
     def _draw_status_lines(
         self,
@@ -2072,10 +2234,18 @@ class GameScreen(Screen):
         inner_width = panel.width - 2 * self.theme.gap
         game = self.game
         players = list(game.players) if game is not None else []
-        font_size = self._select_panel_font_size(layout, len(players))
+        clock = getattr(game, "clock", None) if game is not None else None
+        line_count = (
+            TIMED_PLAYER_BLOCK_LINES
+            if clock is not None
+            else PLAYER_BLOCK_LINES
+        )
+        font_size = self._select_panel_font_size(
+            layout, len(players), line_count
+        )
         font = self.theme.get_font(font_size)
         linesize = font.get_linesize()
-        block_height = PLAYER_BLOCK_LINES * linesize
+        block_height = line_count * linesize
         if game is None:
             accent_player = None
         elif game.game_over:
@@ -2089,8 +2259,20 @@ class GameScreen(Screen):
                 inner_width,
                 block_height,
             )
+            clock_text = ""
+            clock_color = None
+            if clock is not None:
+                clock_text, is_active_clock = self._clock_line(clock, index)
+                if clock.is_running and is_active_clock:
+                    clock_color = self.theme.accent
             self._draw_player_block(
-                surface, block, player, font, linesize
+                surface,
+                block,
+                player,
+                font,
+                linesize,
+                clock_text=clock_text,
+                clock_color=clock_color,
             )
             if player is accent_player:
                 pygame.draw.rect(
