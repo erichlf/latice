@@ -2,11 +2,15 @@
 
 [![CI](https://github.com/erichlf/latice/actions/workflows/ci.yml/badge.svg)](https://github.com/erichlf/latice/actions/workflows/ci.yml)
 
-Pygame-ce implementation of the Latice board game for 2 to 4 local players on one computer. The [Latice how-to-play page](https://latice.com/how-to-play) is further reading on the game's matching, stones, and wind tiles.
+Pygame-ce implementation of the Latice board game for 2 to 4 local players on
+one computer. The [Latice how-to-play page](https://latice.com/how-to-play) is
+further reading on the game's matching, stones, and wind tiles.
 
 ## Requirements and installation
 
-uv is required. `pyproject.toml` requires Python >= 3.12, and `.python-version` pins 3.14 so uv uses Python 3.14. Install the project and its dependencies, including the pygame-ce runtime dependency from `uv.lock`, with:
+uv is required. `pyproject.toml` requires Python >= 3.12, and `.python-version`
+pins 3.14 so uv uses Python 3.14. Install the project and its dependencies,
+including the pygame-ce runtime dependency from `uv.lock`, with:
 
 ```sh
 uv sync
@@ -14,7 +18,8 @@ uv sync
 
 ## Run the game
 
-Start the game with `uv run latice` or `uv run python -m latice`. Both commands open the setup screen.
+Start the game with `uv run latice` or `uv run python -m latice`. Both commands
+open the setup screen.
 
 ## Modes
 
@@ -39,9 +44,11 @@ Chess clocks require exactly 2 players.
 
 ## Controls
 
-On the setup screen, Tab and Shift+Tab move focus, and the arrow keys change the focused player count, starting player, or mode group. Enter and Space advance focus or press Start. Keys 2, 3, and 4 set the player count when the count control has focus. Backspace edits the focused name field, and typed text goes to that field.
-
-In a game, click a rack tile and then click a board square, or drag a rack tile onto a board square. Legal squares highlight. Use End Turn, Exchange, and Buy Wind from the action panel. Right-click or Esc cancels the current selection, exchange mode, wind mode, or pending payment. Losing window focus also cancels.
+On the setup screen, Tab and Shift+Tab move focus, arrow keys change the
+focused setting, and Enter or Space advances focus or presses Start. In a game,
+click a rack tile and then a board square, or drag a rack tile onto a board
+square. The action panel has End Turn, Exchange, and Buy Wind. Right-click or
+Esc cancels the current selection or mode.
 
 See [PLAYER_GUIDE.md](PLAYER_GUIDE.md) for how to play and all controls.
 
@@ -54,9 +61,15 @@ uv run ruff check .
 uv run python tools/generate_assets.py
 ```
 
-`uv run pytest` runs the test suite, and `uv run pytest tests/test_smoke.py` runs only the smoke test. `uv run ruff check .` runs lint. `uv run python tools/generate_assets.py` regenerates the tile and icon PNGs from the SVG sources. It accepts an optional output directory argument, and without one it writes PNG files into `src/latice/assets/images` next to the source SVG files.
+`uv run pytest` runs the test suite, and `uv run pytest tests/test_smoke.py`
+runs only the smoke test. `uv run ruff check .` runs lint.
+`uv run python tools/generate_assets.py` regenerates the tile and icon PNGs
+from the SVG sources. It accepts an optional output directory argument, and
+without one it writes PNG files into `src/latice/assets/images` next to the
+source SVG files.
 
-CI runs `uv sync --locked`, `uv run ruff check .`, and `uv run pytest` on Ubuntu.
+CI runs `uv sync --locked`, `uv run ruff check .`, and `uv run pytest` on
+Ubuntu.
 
 Project layout:
 
@@ -69,6 +82,5 @@ Project layout:
 Gotchas:
 
 - The runtime dependency is `pygame-ce`. Imports stay `import pygame`.
-- Under `SDL_VIDEODRIVER=dummy`, `main()` creates the display and returns without entering the event loop, so the smoke test exits.
-
-For the full rules summary and controls, see [PLAYER_GUIDE.md](PLAYER_GUIDE.md).
+- Under `SDL_VIDEODRIVER=dummy`, `main()` creates the display and returns
+  without entering the event loop, so the smoke test exits.
