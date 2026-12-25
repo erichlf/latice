@@ -5,6 +5,12 @@ import pytest
 from support import CountingSequence
 
 from latice.board import Board
+from latice.clock import (
+    ChessClock,
+    ChessPreset,
+    TimedMode,
+    TurnTimer,
+)
 from latice.game import Game
 from latice.game_factory import SetupKind, create_game
 from latice.player import standard_setup
@@ -412,3 +418,73 @@ def test_kiddie_factory_game_wind_buyback_cost_and_empty_discard(player_count, c
     game = create_game(names, 0, seed=9, setup=SetupKind.KIDDIE)
     assert game.wind_buyback_cost == cost
     assert game.wind_discard_pile == []
+
+
+def test_timed_mode_members():
+    from latice.clock import TimedMode
+
+    assert [member.name for member in TimedMode] == [
+        "NONE",
+        "TURN_TIMER",
+        "REGULATION",
+        "BLITZ",
+        "BULLET",
+    ]
+
+
+def test_create_game_defaults_to_no_clock():
+    game = create_game(["Alice", "Bob"], 0, seed=1)
+    assert game.clock is None
+
+
+def test_create_game_gives_fresh_turn_timer():
+    game = create_game(["Alice", "Bob"], 0, seed=1, timed=TimedMode.TURN_TIMER)
+    assert isinstance(game.clock, TurnTimer)
+    other = create_game(
+        ["Alice", "Bob"], 0, seed=1, timed=TimedMode.TURN_TIMER
+    )
+    assert other.clock is not game.clock
+
+
+@pytest.mark.parametrize(
+    ("timed", "preset"),
+    [
+        (TimedMode.REGULATION, ChessPreset.REGULATION),
+        (TimedMode.BLITZ, ChessPreset.BLITZ),
+        (TimedMode.BULLET, ChessPreset.BULLET),
+    ],
+)
+def test_create_game_gives_chess_clock_for_selected_preset(timed, preset):
+    game = create_game(["Alice", "Bob"], 0, seed=1, timed=timed)
+    assert isinstance(game.clock, ChessClock)
+    assert game.clock.preset is preset
+    first, second = game.clock.remaining_seconds
+    assert abs(first - preset.initial_seconds) < 1
+    assert second == float(preset.initial_seconds)
+
+
+@pytest.mark.parametrize("timed", ["NONE", None, 0, "turn_timer", object()])
+def test_create_game_rejects_non_timed_mode(timed):
+    with pytest.raises(TypeError):
+        create_game(["Alice", "Bob"], 0, seed=1, timed=timed)
+
+
+@pytest.mark.parametrize(
+    "timed", [TimedMode.REGULATION, TimedMode.BLITZ, TimedMode.BULLET]
+)
+@pytest.mark.parametrize("player_count", [3, 4])
+def test_create_game_rejects_chess_clock_outside_two_players(
+    timed, player_count
+):
+    names = [f"Player {i}" for i in range(player_count)]
+    with pytest.raises(
+        ValueError, match="chess clock requires exactly two players"
+    ):
+        create_game(names, 0, seed=1, timed=timed)
+
+
+@pytest.mark.parametrize("player_count", [2, 3, 4])
+def test_create_game_allows_turn_timer_for_two_to_four_players(player_count):
+    names = [f"Player {i}" for i in range(player_count)]
+    game = create_game(names, 0, seed=1, timed=TimedMode.TURN_TIMER)
+    assert isinstance(game.clock, TurnTimer)

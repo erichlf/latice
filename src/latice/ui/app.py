@@ -3,20 +3,55 @@ import os
 import pygame
 
 from latice.assets import AssetLoader
-from latice.game_factory import create_game
 from latice.ui.layout import compute_layout
 from latice.ui.manager import ScreenId, ScreenManager
-from latice.ui.screens import GameFactory, GameScreen, ResultScreen, SetupScreen
+from latice.ui.screens import (
+    GameScreen,
+    ResultScreen,
+    SetupConfig,
+    SetupMatch,
+    SetupScreen,
+    Starter,
+)
 from latice.ui.theme import Theme
 
 WINDOW_SIZE = (1200, 800)
 MIN_WINDOW_SIZE = (800, 600)
 
 
+def default_starter(config: SetupConfig) -> object:
+    from latice.clock import TimedMode
+    from latice.game_factory import SetupKind, create_game
+    from latice.match import MatchKind, MatchSeries
+
+    setup = SetupKind[config.board.name]
+    timed = TimedMode[config.timed.name]
+    if config.match is SetupMatch.SINGLE:
+        return create_game(
+            config.names,
+            config.starting_player_index,
+            seed=config.seed,
+            setup=setup,
+            timed=timed,
+        )
+    kind = {
+        SetupMatch.NORMAL: MatchKind.NORMAL,
+        SetupMatch.CHAMPIONSHIP: MatchKind.CHAMPIONSHIP,
+    }[config.match]
+    return MatchSeries(
+        config.names,
+        config.starting_player_index,
+        kind,
+        seed=config.seed,
+        setup=setup,
+        timed=timed,
+    )
+
+
 class App:
     def __init__(
         self,
-        game_factory: GameFactory | None = None,
+        starter: Starter | None = None,
         seed: int | None = None,
     ) -> None:
         pygame.init()
@@ -37,7 +72,7 @@ class App:
                 self.theme,
                 self.assets,
                 self.manager.switch_to,
-                game_factory=create_game if game_factory is None else game_factory,
+                starter=default_starter if starter is None else starter,
                 seed=seed,
             ),
             ScreenId.GAME: GameScreen(
@@ -95,9 +130,9 @@ class App:
 
 
 def main(
-    game_factory: GameFactory | None = None, seed: int | None = None
+    starter: Starter | None = None, seed: int | None = None
 ) -> None:
-    app = App(game_factory=game_factory, seed=seed)
+    app = App(starter=starter, seed=seed)
     if os.environ.get("SDL_VIDEODRIVER") == "dummy":
         return
     app.run()

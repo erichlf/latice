@@ -1,12 +1,9 @@
-from latice.game_factory import create_game
 from latice.ui import app as ui_app
-from latice.ui.screens import GameFactory
+from latice.ui.screens import Starter
 
 
-def main(
-    game_factory: GameFactory = create_game, seed: int | None = None
-) -> None:
-    ui_app.main(game_factory=game_factory, seed=seed)
+def main(starter: Starter | None = None, seed: int | None = None) -> None:
+    ui_app.main(starter=starter, seed=seed)
 
 
 if __name__ == "__main__":

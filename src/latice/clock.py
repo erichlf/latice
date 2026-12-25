@@ -1,7 +1,11 @@
-from collections.abc import Callable
-from enum import Enum
+from __future__ import annotations
 
-from latice.player import Player
+from collections.abc import Callable
+from enum import Enum, auto
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from latice.player import Player
 
 
 class ChessPreset(Enum):
@@ -182,3 +186,20 @@ class ChessClock:
     def _deduct_elapsed(self, now: float) -> None:
         index = self._active_player_index
         self._banks[index] = max(0.0, self._banks[index] - self._elapsed(now))
+
+
+class TimedMode(Enum):
+    NONE = auto()
+    TURN_TIMER = auto()
+    REGULATION = auto()
+    BLITZ = auto()
+    BULLET = auto()
+
+    def make_clock(self) -> TurnTimer | ChessClock | None:
+        if not isinstance(self, TimedMode):
+            raise TypeError("timed mode must be a TimedMode")
+        if self is TimedMode.NONE:
+            return None
+        if self is TimedMode.TURN_TIMER:
+            return TurnTimer()
+        return ChessClock(ChessPreset[self.name])
