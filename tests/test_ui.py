@@ -2217,7 +2217,7 @@ def panel_button_rects(layout, theme):
     ]
 
 
-def selected_panel_size(theme, layout, player_count):
+def selected_panel_size(theme, layout, player_count, line_count=4):
     for size in PANEL_FONT_SIZES:
         linesize = theme.get_font(size).get_linesize()
         area = (
@@ -2227,7 +2227,7 @@ def selected_panel_size(theme, layout, player_count):
             - 2 * theme.gap
         )
         required = (
-            player_count * (4 * linesize)
+            player_count * (line_count * linesize)
             + (player_count - 1) * theme.gap
         )
         if required <= area:
@@ -2235,9 +2235,11 @@ def selected_panel_size(theme, layout, player_count):
     return PANEL_FONT_SIZES[-1]
 
 
-def player_block_rects(layout, theme, player_count, font_size):
+def player_block_rects(
+    layout, theme, player_count, font_size, line_count=4
+):
     linesize = theme.get_font(font_size).get_linesize()
-    block_height = 4 * linesize
+    block_height = line_count * linesize
     inner_x = layout.panel_rect.x + theme.gap
     inner_width = panel_inner_width(layout, theme)
     return [
@@ -2252,8 +2254,10 @@ def player_block_rects(layout, theme, player_count, font_size):
     ]
 
 
-def status_line_rects(layout, theme, player_count):
-    font_size = selected_panel_size(theme, layout, player_count)
+def status_line_rects(layout, theme, player_count, line_count=4):
+    font_size = selected_panel_size(
+        theme, layout, player_count, line_count=line_count
+    )
     linesize = theme.get_font(font_size).get_linesize()
     stack_top = layout.panel_rect.bottom - BUTTON_STACK_HEIGHT
     status_bottom = stack_top - theme.gap
@@ -2336,12 +2340,14 @@ def dimmed_color(color):
 
 
 def expected_status_line_surface(
-    text, theme, layout, player_count, width, height
+    text, theme, layout, player_count, width, height, line_count=4
 ):
     surface = pygame.Surface((width, height))
     surface.fill(theme.background)
     if text:
-        font_size = selected_panel_size(theme, layout, player_count)
+        font_size = selected_panel_size(
+            theme, layout, player_count, line_count=line_count
+        )
         font = theme.get_font(font_size)
         fitted = fit_test_text(font, text, width - 4)
         if fitted:
@@ -2353,12 +2359,23 @@ def expected_status_line_surface(
     return surface
 
 
-def assert_status_lines(surface, theme, layout, player_count, texts):
+def assert_status_lines(
+    surface, theme, layout, player_count, texts, line_count=4
+):
     for text, rect in zip(
-        texts, status_line_rects(layout, theme, player_count)
+        texts,
+        status_line_rects(
+            layout, theme, player_count, line_count=line_count
+        ),
     ):
         expected = expected_status_line_surface(
-            text, theme, layout, player_count, rect.width, rect.height
+            text,
+            theme,
+            layout,
+            player_count,
+            rect.width,
+            rect.height,
+            line_count=line_count,
         )
         assert pygame.image.tobytes(
             surface.subsurface(rect), "RGB"
@@ -2410,14 +2427,27 @@ def assert_accent_blocks(
         )
 
 
-def expected_player_block(player, font, theme, assets, width, height):
+def expected_player_block(
+    player,
+    font,
+    theme,
+    assets,
+    width,
+    height,
+    *,
+    clock_text=None,
+    clock_color=None,
+    dimmed=False,
+):
     block = pygame.Surface((width, height))
     block.fill(theme.background)
     linesize = font.get_linesize()
 
-    def draw_text(text, line_index):
+    def draw_text(text, line_index, color=None):
         line_rect = pygame.Rect(0, line_index * linesize, width, linesize)
-        rendered = font.render(text, True, theme.text)
+        rendered = font.render(
+            text, True, theme.text if color is None else color
+        )
         previous = block.get_clip()
         block.set_clip(line_rect)
         block.blit(
@@ -2450,6 +2480,10 @@ def expected_player_block(player, font, theme, assets, width, height):
     x += 8
     x = draw_stone(assets.halfstone(), player.halfstones, x)
     block.set_clip(previous)
+    if clock_text:
+        draw_text(clock_text, 4, color=clock_color)
+    if dimmed:
+        apply_scrim(block)
     return block
 
 
@@ -6986,3 +7020,823 @@ def test_setup_enter_resets_mode_defaults_and_hint_after_mode_changes():
     assert screen.match is SetupMatch.SINGLE
     assert screen.hint_message == screen._build_hint()
     assert screen.error_message is None
+
+
+class FakeTimeSource:
+    def __init__(self, start=0.0):
+        self.value = start
+
+    def __call__(self):
+        return self.value
+
+    def advance(self, seconds):
+        self.value += seconds
+
+
+def make_stub_game_with_clock(
+    remaining,
+    *,
+    players=("Alice", "Bob"),
+    active_player_index=0,
+    is_running=False,
+    increment_seconds=None,
+    expired_player=None,
+):
+    stub = GameStub()
+    stub.players = [
+        make_player(name, rack=[feather_tile()]) for name in players
+    ]
+    stub.current_player = stub.players[0]
+    active_player = (
+        None
+        if active_player_index is None
+        else stub.players[active_player_index]
+    )
+    stub.clock = SimpleNamespace(
+        remaining_seconds=remaining,
+        active_player_index=active_player_index,
+        active_player=active_player,
+        is_running=is_running,
+        expired_player=expired_player,
+        increment_seconds=increment_seconds,
+    )
+    stub.update_clock = lambda: False
+    return stub
+
+
+def make_turn_timer_game(
+    player_count=2,
+    *,
+    first_player_index=0,
+    board=None,
+    alice_rack=None,
+    alice_pool=None,
+    bob_rack=None,
+    names=None,
+):
+    names = names or ["Alice", "Bob", "Cara", "Dana"][:player_count]
+    players = [make_player(name) for name in names]
+    players[0].rack[:] = (
+        [feather_tile()] if alice_rack is None else alice_rack
+    )
+    if alice_pool is not None:
+        players[0].pool[:] = alice_pool
+    if bob_rack is not None:
+        players[1].rack[:] = bob_rack
+    source = FakeTimeSource()
+    clock = TurnTimer()
+    game = Game(
+        Board() if board is None else board,
+        players,
+        first_player_index,
+        clock=clock,
+        time_source=source,
+    )
+    return game, source
+
+
+def spy_update_clock(game):
+    calls = []
+    original = game.update_clock
+
+    def update_clock():
+        result = original()
+        calls.append(result)
+        return result
+
+    game.update_clock = update_clock
+    return calls
+
+
+def make_chess_game(preset=ChessPreset.REGULATION, *, first_player_index=0):
+    board = Board()
+    board.seed((4, 4), feather_tile())
+    alice = make_player("Alice", rack=[feather_tile()])
+    bob = make_player("Bob", rack=[feather_tile()])
+    source = FakeTimeSource()
+    clock = ChessClock(preset)
+    game = Game(
+        board,
+        [alice, bob],
+        first_player_index,
+        clock=clock,
+        time_source=source,
+    )
+    return game, source
+
+
+def assert_panel_blocks(
+    surface,
+    theme,
+    assets,
+    game,
+    layout,
+    *,
+    clock_lines=None,
+    clock_colors=None,
+    dimmed=False,
+):
+    clock = getattr(game, "clock", None)
+    line_count = 5 if clock is not None else 4
+    player_count = len(game.players)
+    font_size = selected_panel_size(
+        theme, layout, player_count, line_count=line_count
+    )
+    font = theme.get_font(font_size)
+    blocks = player_block_rects(
+        layout, theme, player_count, font_size, line_count=line_count
+    )
+    inner_width = panel_inner_width(layout, theme)
+    for index, (player, block) in enumerate(zip(game.players, blocks)):
+        clock_text = (
+            None if clock_lines is None else clock_lines[index]
+        )
+        clock_color = (
+            None if clock_colors is None else clock_colors[index]
+        )
+        expected = expected_player_block(
+            player,
+            font,
+            theme,
+            assets,
+            inner_width,
+            block.height,
+            clock_text=clock_text,
+            clock_color=clock_color,
+            dimmed=dimmed,
+        )
+        inner = pygame.Rect(
+            block.x + 2,
+            block.y + 2,
+            block.width - 4,
+            block.height - 4,
+        )
+        expected_inner = pygame.Rect(
+            2, 2, block.width - 4, block.height - 4
+        )
+        assert pygame.image.tobytes(
+            surface.subsurface(inner), "RGB"
+        ) == pygame.image.tobytes(
+            expected.subsurface(expected_inner), "RGB"
+        )
+    return blocks
+
+
+@pytest.mark.parametrize(
+    ("remaining", "expected"),
+    [
+        (300.0, "5:00"),
+        (299.2, "5:00"),
+        (61.0, "1:01"),
+        (7.0, "0:07"),
+        (0, "0:00"),
+        (-5, "0:00"),
+        (4520, "75:20"),
+    ],
+)
+def test_game_screen_turn_timer_formats_clock_line(remaining, expected):
+    game = make_stub_game_with_clock(
+        remaining, active_player_index=0, is_running=False
+    )
+    screen, theme, assets, _switches = make_render_screen()
+    screen.enter(game)
+    layout = compute_layout((1200, 800))
+    surface = pygame.Surface(layout.window_size)
+
+    screen.draw(surface, layout)
+
+    assert_panel_blocks(
+        surface,
+        theme,
+        assets,
+        game,
+        layout,
+        clock_lines=[f"Clock: {expected}", ""],
+    )
+
+
+@pytest.mark.parametrize("size", [(800, 600), (1200, 800)])
+@pytest.mark.parametrize("player_count", [2, 4])
+def test_game_screen_turn_timer_display_fits_panel(size, player_count):
+    game, source = make_turn_timer_game(
+        player_count=player_count, first_player_index=1
+    )
+    source.advance(15)
+    screen, theme, assets, _switches = make_render_screen()
+    screen.enter(game)
+    layout = compute_layout(size)
+    surface = pygame.Surface(size)
+
+    screen.draw(surface, layout)
+
+    clock_lines = ["", "Clock: 0:45", "", ""][:player_count]
+    clock_colors = [None, theme.accent, None, None][:player_count]
+    blocks = assert_panel_blocks(
+        surface,
+        theme,
+        assets,
+        game,
+        layout,
+        clock_lines=clock_lines,
+        clock_colors=clock_colors,
+    )
+    assert len({block.height for block in blocks}) == 1
+    font_size = selected_panel_size(
+        theme, layout, player_count, line_count=5
+    )
+    assert blocks[0].height == 5 * theme.get_font(font_size).get_linesize()
+    statuses = status_line_rects(
+        layout, theme, player_count, line_count=5
+    )
+    buttons = panel_button_rects(layout, theme)
+    assert blocks[-1].bottom <= statuses[0].top - theme.gap
+    assert statuses[-1].bottom <= buttons[0].top - theme.gap
+    assert layout.panel_rect.contains(blocks[-1])
+    assert layout.panel_rect.contains(statuses[0])
+    assert layout.panel_rect.contains(statuses[-1])
+    for button in buttons:
+        assert button.bottom <= layout.panel_rect.bottom
+        assert button.left >= layout.panel_rect.left
+        assert button.right <= layout.panel_rect.right
+    assert_accent_blocks(surface, blocks, theme, accent_index=1)
+    assert_status_lines(
+        surface,
+        theme,
+        layout,
+        player_count,
+        ["Next move: Free", ""],
+        line_count=5,
+    )
+
+
+def test_game_screen_turn_timer_without_active_index_shows_no_countdown():
+    game = make_stub_game_with_clock(
+        60.0, active_player_index=None, is_running=True
+    )
+    screen, theme, assets, _switches = make_render_screen()
+    screen.enter(game)
+    layout = compute_layout((1200, 800))
+    surface = pygame.Surface(layout.window_size)
+
+    screen.draw(surface, layout)
+
+    blocks = assert_panel_blocks(
+        surface,
+        theme,
+        assets,
+        game,
+        layout,
+        clock_lines=["", ""],
+    )
+    assert_accent_blocks(surface, blocks, theme, accent_index=0)
+
+
+def test_game_screen_chess_display_shows_banks_increment_and_active_accent():
+    game, source = make_chess_game(
+        ChessPreset.REGULATION, first_player_index=0
+    )
+    source.advance(10)
+    screen, theme, assets, _switches = make_render_screen()
+    screen.enter(game)
+    layout = compute_layout((1200, 800))
+    surface = pygame.Surface(layout.window_size)
+
+    screen.draw(surface, layout)
+
+    blocks = assert_panel_blocks(
+        surface,
+        theme,
+        assets,
+        game,
+        layout,
+        clock_lines=["Clock: 4:50 +6s", "Clock: 5:00 +6s"],
+        clock_colors=[theme.accent, None],
+    )
+    assert_accent_blocks(surface, blocks, theme, accent_index=0)
+
+
+def test_game_screen_chess_display_switches_after_timed_end_turn():
+    game, source = make_chess_game(ChessPreset.REGULATION)
+    source.advance(2)
+    game.end_turn()
+    screen, theme, assets, _switches = make_render_screen()
+    screen.enter(game)
+    layout = compute_layout((1200, 800))
+    surface = pygame.Surface(layout.window_size)
+
+    screen.draw(surface, layout)
+
+    blocks = assert_panel_blocks(
+        surface,
+        theme,
+        assets,
+        game,
+        layout,
+        clock_lines=["Clock: 5:04 +6s", "Clock: 5:00 +6s"],
+        clock_colors=[None, theme.accent],
+    )
+    assert_accent_blocks(surface, blocks, theme, accent_index=1)
+
+
+def set_all_pending_input_state(screen):
+    screen.selected_index = 0
+    screen.dragging = True
+    screen._pressed_was_selected = True
+    screen.pending_action = PendingPlacement(0, (4, 5))
+    screen.wind_index = 0
+    screen.wind_source = (4, 4)
+    screen.exchange_mode = True
+    screen.exchange_selection = {0}
+
+
+def assert_input_state_cleared(screen):
+    assert screen.selected_index is None
+    assert screen.dragging is False
+    assert screen._pressed_was_selected is False
+    assert screen.pending_action is None
+    assert screen.wind_index is None
+    assert screen.wind_source is None
+    assert screen.exchange_mode is False
+    assert screen.exchange_selection == set()
+
+
+def test_game_screen_update_polls_clock_once_and_draw_and_events_never_poll():
+    game, _source = make_turn_timer_game()
+    calls = spy_update_clock(game)
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(game)
+    layout = compute_layout((1200, 800))
+    surface = pygame.Surface(layout.window_size)
+
+    screen.draw(surface, layout)
+    screen.handle_event(keydown(pygame.K_a))
+    screen.handle_event(keydown(pygame.K_ESCAPE))
+    assert calls == []
+
+    screen.update(0)
+    assert calls == [False]
+    screen.update(0.5)
+    assert calls == [False, False]
+
+
+def test_game_screen_update_does_not_poll_without_live_timed_game():
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(None)
+    assert screen.update(0) is None
+
+    finished, _source = make_turn_timer_game()
+    finished._outcome = Outcome(
+        finished.players[0], EndReason.IMMEDIATE_WIN
+    )
+    calls = spy_update_clock(finished)
+    screen.enter(finished)
+    screen.update(0)
+    assert screen._overlay_visible() is True
+    assert calls == []
+
+    stub = make_stub_game_with_clock(60.0, is_running=True)
+    stub.game_over = True
+    stub.outcome = None
+    stub_calls = []
+
+    def update_clock():
+        stub_calls.append(True)
+        return False
+
+    stub.update_clock = update_clock
+    screen.enter(stub)
+    screen.update(0)
+    assert screen._overlay_visible() is False
+    assert stub_calls == []
+
+
+def test_game_screen_turn_timeout_rotates_refills_feedback_and_cancels_input():
+    board = Board()
+    board.seed((4, 4), Tile(Color.RED, Shape.BIRD))
+    alice_rack = [Tile(Color.NAVY, Shape.BIRD)]
+    alice_pool = [
+        Tile(Color.RED, Shape.TURTLE),
+        Tile(Color.NAVY, Shape.TURTLE),
+        Tile(Color.RED, Shape.BIRD),
+        Tile(Color.NAVY, Shape.BIRD),
+    ]
+    game, source = make_turn_timer_game(
+        board=board,
+        alice_rack=alice_rack,
+        alice_pool=alice_pool,
+        bob_rack=[Tile(Color.RED, Shape.TURTLE)],
+    )
+    calls = spy_update_clock(game)
+    screen, theme, assets, _switches = make_render_screen()
+    screen.enter(game)
+    set_all_pending_input_state(screen)
+    source.advance(60)
+
+    screen.update(0)
+
+    assert calls == [True]
+    assert game.outcome is None
+    assert game.current_player is game.players[1]
+    assert len(game.players[0].rack) == 5
+    assert game.players[0].pool == []
+    assert game.clock.remaining_seconds == 60.0
+    assert screen._feedback_text == "Alice's turn timed out. Rack refilled."
+    assert screen._feedback_time == 2.0
+    assert_input_state_cleared(screen)
+    layout = compute_layout((1200, 800))
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    blocks = assert_panel_blocks(
+        surface,
+        theme,
+        assets,
+        game,
+        layout,
+        clock_lines=["", "Clock: 1:00"],
+        clock_colors=[None, theme.accent],
+    )
+    assert_accent_blocks(surface, blocks, theme, accent_index=1)
+    assert_status_text(
+        surface,
+        theme,
+        layout,
+        "Alice's turn timed out. Rack refilled.",
+    )
+
+
+def test_game_screen_turn_timeout_forced_pass_opens_overlay_without_feedback():
+    board = Board()
+    board.seed((4, 4), Tile(Color.RED, Shape.BIRD))
+    game, source = make_turn_timer_game(
+        board=board,
+        alice_rack=[Tile(Color.NAVY, Shape.TURTLE)],
+        bob_rack=[
+            Tile(Color.NAVY, Shape.TURTLE),
+            Tile(Color.NAVY, Shape.TURTLE),
+        ],
+    )
+    calls = spy_update_clock(game)
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(game)
+    set_all_pending_input_state(screen)
+    source.advance(60)
+
+    screen.update(0)
+
+    assert calls == [True]
+    assert game.game_over is True
+    assert screen._overlay_visible() is True
+    assert screen._feedback_text == ""
+    assert screen._feedback_time == 0.0
+    assert_input_state_cleared(screen)
+
+
+def test_game_screen_chess_timeout_sets_outcome_overlay_reason_and_frozen_bank():
+    game, source = make_chess_game(ChessPreset.BULLET)
+    calls = spy_update_clock(game)
+    screen, theme, assets, _switches = make_render_screen()
+    screen.enter(game)
+    set_all_pending_input_state(screen)
+    count_lines = screen._overlay_count_lines()
+    source.advance(90)
+
+    screen.update(0)
+
+    assert calls == [True]
+    assert game.outcome == Outcome(game.players[1], EndReason.TIMEOUT)
+    assert screen._overlay_visible() is True
+    assert screen._overlay_heading() == "Bob wins"
+    assert screen._overlay_reason() == "Alice's time ran out."
+    assert screen._overlay_count_lines() == count_lines == [
+        "Alice — 1 tile left",
+        "Bob — 1 tile left",
+    ]
+    assert screen._feedback_text == ""
+    assert_input_state_cleared(screen)
+    layout = compute_layout((1200, 800))
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    blocks = assert_panel_blocks(
+        surface,
+        theme,
+        assets,
+        game,
+        layout,
+        clock_lines=["Clock: 0:00 +4s", "Clock: 1:30 +4s"],
+        dimmed=True,
+    )
+    assert_accent_blocks(
+        surface, blocks, theme, accent_index=1, dimmed=True
+    )
+
+
+def test_game_screen_overlay_timeout_reason_falls_back_to_non_winner():
+    players = [make_player("Alice"), make_player("Bob")]
+    game = make_finished_game(players, players[0], EndReason.TIMEOUT)
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(game)
+
+    assert screen._overlay_reason() == "Bob's time ran out."
+
+    outsider = make_finished_game(
+        players, make_player("Zoe"), EndReason.TIMEOUT
+    )
+    screen.enter(outsider)
+    assert screen._overlay_reason() == "Alice's time ran out."
+
+    no_other = GameStub()
+    no_other.game_over = True
+    no_other.outcome = Outcome(players[0], EndReason.TIMEOUT)
+    screen.enter(no_other)
+    assert screen._overlay_reason() == "Time ran out."
+
+
+def test_game_screen_chess_timeout_freeze_stops_polling_and_display():
+    game, source = make_chess_game(ChessPreset.BULLET)
+    calls = spy_update_clock(game)
+    screen, theme, assets, _switches = make_render_screen()
+    screen.enter(game)
+    source.advance(90)
+    screen.update(0)
+    assert calls == [True]
+    assert game.clock.remaining_seconds == (0.0, 90.0)
+    layout = compute_layout((1200, 800))
+    first = pygame.Surface(layout.window_size)
+    screen.draw(first, layout)
+
+    source.advance(1000)
+    screen.update(0)
+    second = pygame.Surface(layout.window_size)
+    screen.draw(second, layout)
+
+    assert calls == [True]
+    assert game.clock.remaining_seconds == (0.0, 90.0)
+    assert pygame.image.tobytes(first, "RGB") == pygame.image.tobytes(
+        second, "RGB"
+    )
+    assert_panel_blocks(
+        second,
+        theme,
+        assets,
+        game,
+        layout,
+        clock_lines=["Clock: 0:00 +4s", "Clock: 1:30 +4s"],
+        dimmed=True,
+    )
+
+
+def test_game_screen_immediate_win_freezes_turn_timer_and_stops_polling():
+    game, source = make_turn_timer_game(
+        alice_rack=[Tile(Color.YELLOW, Shape.FEATHER)],
+        alice_pool=[],
+    )
+    source.advance(10)
+    game.place_tile(0, (4, 4))
+    calls = spy_update_clock(game)
+    screen, theme, assets, _switches = make_render_screen()
+    screen.enter(game)
+    layout = compute_layout((1200, 800))
+    first = pygame.Surface(layout.window_size)
+    screen.draw(first, layout)
+    assert game.clock.remaining_seconds == 50.0
+
+    source.advance(100)
+    screen.update(0)
+    second = pygame.Surface(layout.window_size)
+    screen.draw(second, layout)
+
+    assert calls == []
+    assert game.clock.remaining_seconds == 50.0
+    assert pygame.image.tobytes(first, "RGB") == pygame.image.tobytes(
+        second, "RGB"
+    )
+    assert_panel_blocks(
+        second,
+        theme,
+        assets,
+        game,
+        layout,
+        clock_lines=["Clock: 0:50", ""],
+        dimmed=True,
+    )
+
+
+def test_game_screen_forced_pass_freezes_turn_timer_and_stops_polling():
+    board = Board()
+    board.seed((4, 4), Tile(Color.RED, Shape.BIRD))
+    game, source = make_turn_timer_game(
+        board=board,
+        alice_rack=[Tile(Color.NAVY, Shape.TURTLE)],
+        bob_rack=[
+            Tile(Color.NAVY, Shape.TURTLE),
+            Tile(Color.NAVY, Shape.TURTLE),
+        ],
+    )
+    source.advance(15)
+    game.end_turn()
+    assert game.outcome == Outcome(game.players[0], EndReason.FORCED_PASS)
+    calls = spy_update_clock(game)
+    screen, theme, assets, _switches = make_render_screen()
+    screen.enter(game)
+    layout = compute_layout((1200, 800))
+    first = pygame.Surface(layout.window_size)
+    screen.draw(first, layout)
+    assert game.clock.remaining_seconds == 45.0
+
+    source.advance(100)
+    screen.update(0)
+    second = pygame.Surface(layout.window_size)
+    screen.draw(second, layout)
+
+    assert calls == []
+    assert game.clock.remaining_seconds == 45.0
+    assert pygame.image.tobytes(first, "RGB") == pygame.image.tobytes(
+        second, "RGB"
+    )
+    assert_panel_blocks(
+        second,
+        theme,
+        assets,
+        game,
+        layout,
+        clock_lines=["Clock: 0:45", ""],
+        dimmed=True,
+    )
+
+
+def test_game_screen_untimed_payloads_draw_four_line_blocks_and_never_poll():
+    screen, theme, assets, _switches = make_render_screen()
+    layout = compute_layout((1200, 800))
+
+    fake = GameStub()
+    fake.players = [
+        make_player("Alice", rack=[feather_tile()]),
+        make_player("Bob", rack=[feather_tile()]),
+    ]
+    fake.current_player = fake.players[0]
+    screen.enter(fake)
+    assert screen.update(0) is None
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    blocks = assert_panel_blocks(surface, theme, assets, fake, layout)
+    assert len({block.height for block in blocks}) == 1
+    font_size = selected_panel_size(theme, layout, 2)
+    assert blocks[0].height == 4 * theme.get_font(font_size).get_linesize()
+
+    game = Game(
+        Board(),
+        [make_player("Alice", rack=[feather_tile()]),
+         make_player("Bob", rack=[feather_tile()])],
+        0,
+    )
+    calls = spy_update_clock(game)
+    screen.enter(game)
+    screen.update(0)
+    assert calls == []
+    assert game.clock is None
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_panel_blocks(surface, theme, assets, game, layout)
+
+    explicit_none = make_stub_game_with_clock(60.0)
+    explicit_none.clock = None
+    stub_calls = []
+
+    def update_clock():
+        stub_calls.append(True)
+        return False
+
+    explicit_none.update_clock = update_clock
+    screen.enter(explicit_none)
+    screen.update(0)
+    assert stub_calls == []
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_panel_blocks(surface, theme, assets, explicit_none, layout)
+
+
+def make_malformed_clock_payload(case):
+    stub = make_stub_game_with_clock(60.0)
+    clock = stub.clock
+    if case == "string-remaining-seconds":
+        clock.remaining_seconds = "60"
+    elif case == "bool-remaining-seconds":
+        clock.remaining_seconds = True
+    elif case == "three-bank-tuple":
+        clock.remaining_seconds = (60.0, 60.0, 60.0)
+    elif case == "string-bank":
+        clock.remaining_seconds = (60.0, "60")
+    elif case == "bool-bank":
+        clock.remaining_seconds = (60.0, True)
+    elif case == "missing-remaining-seconds":
+        del clock.remaining_seconds
+    elif case == "bool-increment-seconds":
+        clock.increment_seconds = True
+    elif case == "string-increment-seconds":
+        clock.increment_seconds = "6"
+    elif case == "missing-increment-seconds":
+        del clock.increment_seconds
+    elif case == "bool-active-player-index":
+        clock.active_player_index = True
+    elif case == "string-active-player-index":
+        clock.active_player_index = "0"
+    elif case == "out-of-range-active-player-index":
+        clock.active_player_index = 2
+    elif case == "negative-active-player-index":
+        clock.active_player_index = -1
+    elif case == "missing-active-player-index":
+        del clock.active_player_index
+    elif case == "active-player-not-player":
+        clock.active_player = object()
+    elif case == "missing-active-player":
+        del clock.active_player
+    elif case == "expired-player-not-player":
+        clock.expired_player = object()
+    elif case == "missing-expired-player":
+        del clock.expired_player
+    elif case == "is-running-not-bool":
+        clock.is_running = "yes"
+    elif case == "missing-is-running":
+        del clock.is_running
+    elif case == "missing-update-clock":
+        del stub.update_clock
+    elif case == "non-callable-update-clock":
+        stub.update_clock = 5
+    else:
+        raise AssertionError(case)
+    return stub
+
+
+@pytest.mark.parametrize(
+    ("case", "field"),
+    [
+        ("string-remaining-seconds", "remaining_seconds"),
+        ("bool-remaining-seconds", "remaining_seconds"),
+        ("three-bank-tuple", "remaining_seconds"),
+        ("string-bank", "remaining_seconds"),
+        ("bool-bank", "remaining_seconds"),
+        ("missing-remaining-seconds", "remaining_seconds"),
+        ("bool-increment-seconds", "increment_seconds"),
+        ("string-increment-seconds", "increment_seconds"),
+        ("missing-increment-seconds", "increment_seconds"),
+        ("bool-active-player-index", "active_player_index"),
+        ("string-active-player-index", "active_player_index"),
+        ("out-of-range-active-player-index", "active_player_index"),
+        ("negative-active-player-index", "active_player_index"),
+        ("missing-active-player-index", "active_player_index"),
+        ("active-player-not-player", "active_player"),
+        ("missing-active-player", "active_player"),
+        ("expired-player-not-player", "expired_player"),
+        ("missing-expired-player", "expired_player"),
+        ("is-running-not-bool", "is_running"),
+        ("missing-is-running", "is_running"),
+        ("missing-update-clock", "update_clock"),
+        ("non-callable-update-clock", "update_clock"),
+    ],
+)
+def test_game_screen_enter_rejects_malformed_clock(case, field):
+    screen, _theme, _assets, _switches = make_render_screen()
+    invalid = make_malformed_clock_payload(case)
+
+    with pytest.raises(TypeError, match=field):
+        screen.enter(invalid)
+
+    assert screen.game is None
+
+
+def test_game_screen_rejected_clock_leaves_previous_game_in_place():
+    screen, _theme, _assets, _switches = make_render_screen()
+    valid = make_stub_game_with_clock(60.0)
+    screen.enter(valid)
+    invalid = make_malformed_clock_payload("string-remaining-seconds")
+
+    with pytest.raises(TypeError, match="remaining_seconds"):
+        screen.enter(invalid)
+
+    assert screen.game is valid
+
+
+def test_game_screen_accepts_clock_with_list_banks_and_optional_none_fields():
+    game = make_stub_game_with_clock(
+        [60.0, 30.0],
+        active_player_index=None,
+        increment_seconds=None,
+    )
+    game.clock.active_player = None
+    game.clock.expired_player = None
+    screen, theme, assets, _switches = make_render_screen()
+
+    screen.enter(game)
+
+    assert screen.game is game
+    layout = compute_layout((1200, 800))
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_panel_blocks(
+        surface,
+        theme,
+        assets,
+        game,
+        layout,
+        clock_lines=["Clock: 1:00", "Clock: 0:30"],
+    )
