@@ -2,6 +2,7 @@ import random
 
 import pytest
 
+from latice.clock import ChessClock, ChessPreset, TimedMode, TurnTimer
 from latice.game import EndReason, Outcome
 from latice.game_factory import SetupKind, create_game
 from latice.match import MatchKind, MatchSeries
@@ -427,3 +428,73 @@ def test_returned_wins_and_completed_outcomes_are_copies():
     assert len(series.completed_outcomes) == 1
     assert series.completed_outcomes is not series.completed_outcomes
     assert series.completed_outcomes is not outcomes
+
+
+def test_match_default_timed_mode_has_no_clock():
+    series = MatchSeries(["Alice", "Bob"], 0, MatchKind.NORMAL, seed=1)
+    assert series.current_game.clock is None
+    finish(series, "Alice")
+    assert series.current_game.clock is None
+
+
+def test_match_turn_timer_gives_fresh_clock_per_game():
+    series = MatchSeries(
+        ["Alice", "Bob"],
+        0,
+        MatchKind.NORMAL,
+        seed=1,
+        timed=TimedMode.TURN_TIMER,
+    )
+    first_clock = series.current_game.clock
+    assert isinstance(first_clock, TurnTimer)
+    finish(series, "Alice")
+    second_clock = series.current_game.clock
+    assert isinstance(second_clock, TurnTimer)
+    assert second_clock is not first_clock
+    finish(series, "Bob")
+    third_clock = series.current_game.clock
+    assert isinstance(third_clock, TurnTimer)
+    assert third_clock not in (first_clock, second_clock)
+
+
+@pytest.mark.parametrize(
+    ("timed", "preset"),
+    [
+        (TimedMode.REGULATION, ChessPreset.REGULATION),
+        (TimedMode.BLITZ, ChessPreset.BLITZ),
+        (TimedMode.BULLET, ChessPreset.BULLET),
+    ],
+)
+def test_match_chess_clock_gives_fresh_preset_clock_per_game(timed, preset):
+    series = MatchSeries(
+        ["Alice", "Bob"],
+        0,
+        MatchKind.NORMAL,
+        seed=1,
+        timed=timed,
+    )
+    clocks = [series.current_game.clock]
+    finish(series, "Alice")
+    clocks.append(series.current_game.clock)
+    assert len({id(clock) for clock in clocks}) == 2
+    for clock in clocks:
+        assert isinstance(clock, ChessClock)
+        assert clock.preset is preset
+
+
+@pytest.mark.parametrize(
+    "timed", [TimedMode.REGULATION, TimedMode.BLITZ, TimedMode.BULLET]
+)
+@pytest.mark.parametrize("player_count", [3, 4])
+def test_match_rejects_chess_clock_outside_two_players(timed, player_count):
+    names = [f"Player {i}" for i in range(player_count)]
+    with pytest.raises(
+        ValueError, match="chess clock requires exactly two players"
+    ):
+        MatchSeries(names, 0, MatchKind.NORMAL, seed=1, timed=timed)
+
+
+@pytest.mark.parametrize("timed", ["NONE", None, 0, object()])
+def test_match_rejects_non_timed_mode(timed):
+    with pytest.raises(TypeError):
+        MatchSeries(["Alice", "Bob"], 0, MatchKind.NORMAL, seed=1, timed=timed)

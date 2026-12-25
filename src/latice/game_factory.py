@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from typing import TYPE_CHECKING
 
+from latice.clock import TimedMode
+
 if TYPE_CHECKING:
     from latice.board import Board
     from latice.game import Game
@@ -160,6 +162,7 @@ def create_game(
     first_player_index: int,
     seed: int | None = None,
     setup: SetupKind = SetupKind.STANDARD,
+    timed: TimedMode = TimedMode.NONE,
 ) -> Game:
     # Deferred: UI imports latice.game_factory and its import-boundary test
     # requires no rules modules loaded eagerly.
@@ -175,9 +178,16 @@ def create_game(
 
     if not isinstance(setup, SetupKind):
         raise TypeError("setup must be a SetupKind")
+    if not isinstance(timed, TimedMode):
+        raise TypeError("timed must be a TimedMode")
     rng = random.Random(seed)
     stripped_names = _validate_setup(names, rng)
     _validate_first_player_index(first_player_index, len(stripped_names))
+    if (
+        timed in (TimedMode.REGULATION, TimedMode.BLITZ, TimedMode.BULLET)
+        and len(stripped_names) != 2
+    ):
+        raise ValueError("chess clock requires exactly two players")
     if setup is SetupKind.STANDARD:
         board = Board()
         players = standard_setup(stripped_names, rng)
@@ -193,4 +203,6 @@ def create_game(
     else:
         board, players = _preset_setup(stripped_names, rng, first_player_index, setup)
         mode = ScoringMode.STANDARD
-    return Game(board, players, first_player_index, rng, mode)
+    return Game(
+        board, players, first_player_index, rng, mode, timed.make_clock()
+    )

@@ -14,14 +14,21 @@ import pytest
 
 from latice.assets import AssetLoader
 from latice.board import SUN_SQUARES, Board
+from latice.clock import ChessClock, ChessPreset, TurnTimer
 from latice.game import EndReason, Game, Outcome, Payment
+from latice.match import MatchKind, MatchSeries
 from latice.player import Player
+from latice.scoring import ScoringMode
 from latice.tiles import WIND_TILE, Color, Shape, Tile
 from latice.ui import app as app_module
 from latice.ui.app import App, main
 from latice.ui.layout import GAP, Layout, compute_layout
 from latice.ui.manager import ScreenId, ScreenManager
 from latice.ui.screens import (
+    BOARD_OPTIONS,
+    HINT_FONT_SIZE,
+    MATCH_OPTIONS,
+    TIMER_OPTIONS,
     GameScreen,
     GameStartPayload,
     PendingExchange,
@@ -29,8 +36,12 @@ from latice.ui.screens import (
     PendingWindAction,
     ResultScreen,
     Screen,
+    SetupBoard,
+    SetupConfig,
+    SetupMatch,
     SetupScreen,
     SetupSnapshot,
+    SetupTimer,
 )
 from latice.ui.theme import Theme
 
@@ -505,7 +516,7 @@ def test_app_run_returns_when_quit_is_posted():
 
 
 def test_app_step_game_screen_stays_and_result_returns_to_setup():
-    app = App(game_factory=lambda _names, _index, _seed: GameStub())
+    app = App(starter=lambda _config: GameStub())
 
     assert app.step(events=start_setup_events())
     assert app.manager.current_screen_id is ScreenId.GAME
@@ -517,7 +528,7 @@ def test_app_step_game_screen_stays_and_result_returns_to_setup():
 
 
 def test_app_step_posts_events_to_current_screen():
-    app = App(game_factory=lambda _names, _index, _seed: GameStub())
+    app = App(starter=lambda _config: GameStub())
     pygame.event.clear()
     app.step(events=[])
     for event in start_setup_events():
@@ -548,7 +559,7 @@ def test_app_step_draws_and_updates_result_screen(monkeypatch):
 
     monkeypatch.setattr(Screen, "update", update)
 
-    app = App(game_factory=lambda _names, _index, _seed: object())
+    app = App(starter=lambda _config: object())
     app.manager.switch_to(ScreenId.RESULT)
 
     assert app.step(dt=0.25, events=[]) is True
@@ -705,7 +716,7 @@ def test_app_step_resize_then_clicks_in_same_batch_use_new_layout():
     game = make_placement_game(rack_tiles=[tile])
     place_calls = spy_place_tile(game)
     _screen, theme, _assets, _switches = make_render_screen()
-    app = App(game_factory=lambda _names, _index, _seed: game)
+    app = App(starter=lambda _config: game)
     app.manager.switch_to(ScreenId.GAME, game)
     new_layout = compute_layout((1600, 1000))
     slot = rack_slots(new_layout, theme.gap)[0]
@@ -765,20 +776,13 @@ def test_app_default_factory_starts_real_game():
     assert [player.name for player in game.players] == ["Player 1", "Player 2"]
 
 
-def test_module_create_game_re_exports_game_factory_create_game():
-    from latice import __main__ as main_module
-    from latice import game_factory
-
-    assert main_module.create_game is game_factory.create_game
-
-
 def test_main_returns_without_running_under_dummy_driver(monkeypatch):
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
     calls = []
 
     class FakeApp:
-        def __init__(self, game_factory=None, seed=None):
-            calls.append(("init", game_factory, seed))
+        def __init__(self, starter=None, seed=None):
+            calls.append(("init", starter, seed))
 
         def run(self):
             calls.append("run")
@@ -794,8 +798,8 @@ def test_main_runs_app_without_dummy_driver(monkeypatch):
     calls = []
 
     class FakeApp:
-        def __init__(self, game_factory=None, seed=None):
-            calls.append(("init", game_factory, seed))
+        def __init__(self, starter=None, seed=None):
+            calls.append(("init", starter, seed))
 
         def run(self):
             calls.append("run")
@@ -806,13 +810,26 @@ def test_main_runs_app_without_dummy_driver(monkeypatch):
     assert calls == [("init", None, None), "run"]
 
 
-def make_setup_screen(game_factory=None, seed=None):
+def default_config(**overrides):
+    values = {
+        "names": ("Player 1", "Player 2"),
+        "starting_player_index": 0,
+        "seed": None,
+        "board": SetupBoard.STANDARD,
+        "timed": SetupTimer.NONE,
+        "match": SetupMatch.SINGLE,
+    }
+    values.update(overrides)
+    return SetupConfig(**values)
+
+
+def make_setup_screen(starter=None, seed=None):
     switches = []
     screen = SetupScreen(
         Theme(),
         object(),
         lambda screen_id, payload=None: switches.append((screen_id, payload)),
-        game_factory=game_factory,
+        starter=starter,
         seed=seed,
     )
     return screen, switches
@@ -857,6 +874,10 @@ def test_setup_entry_defaults_and_reset_on_enter():
         "Player 4",
     )
     assert screen.starting_player_index == 0
+    assert screen.board is SetupBoard.STANDARD
+    assert screen.timed is SetupTimer.NONE
+    assert screen.match is SetupMatch.SINGLE
+    assert screen.hint_message == screen._build_hint()
     assert screen.error_message is None
     assert screen.focused_control == "name_1"
 
@@ -864,6 +885,10 @@ def test_setup_entry_defaults_and_reset_on_enter():
     screen.name_1 = "Alice"
     screen.name_4 = ""
     screen.starting_player_index = 3
+    screen.board = SetupBoard.SPIKE
+    screen.timed = SetupTimer.BLITZ
+    screen.match = SetupMatch.CHAMPIONSHIP
+    screen.hint_message = "old hint"
     screen.error_message = "bad"
     screen.focused_control = "start"
 
@@ -877,6 +902,10 @@ def test_setup_entry_defaults_and_reset_on_enter():
         "Player 4",
     )
     assert screen.starting_player_index == 0
+    assert screen.board is SetupBoard.STANDARD
+    assert screen.timed is SetupTimer.NONE
+    assert screen.match is SetupMatch.SINGLE
+    assert screen.hint_message == screen._build_hint()
     assert screen.error_message is None
     assert screen.focused_control == "name_1"
 
@@ -889,7 +918,7 @@ def test_setup_enter_preserves_last_drawn_rects():
 
     screen.enter()
 
-    assert start_rect == pygame.Rect(24, 532, 160, 44)
+    assert start_rect == pygame.Rect(24, 542, 160, 34)
     assert screen._start_rect == start_rect
     assert screen._radio_rects == radio_rects
 
@@ -1215,6 +1244,10 @@ def test_setup_text_input_enables_and_disables_keyboard_text_mode(monkeypatch):
 
     press(screen, pygame.K_TAB)
     press(screen, pygame.K_TAB)
+    assert screen.focused_control == "board"
+    press(screen, pygame.K_TAB)
+    press(screen, pygame.K_TAB)
+    press(screen, pygame.K_TAB)
     assert screen.focused_control == "start"
     assert stopped == [True]
 
@@ -1232,9 +1265,7 @@ def test_setup_switching_to_game_stops_text_input(monkeypatch):
     monkeypatch.setattr(
         pygame.key, "stop_text_input", lambda: stopped.append(True)
     )
-    screen, _ = make_setup_screen(
-        game_factory=lambda _names, _index, _seed: GameStub()
-    )
+    screen, _ = make_setup_screen(starter=lambda _config: GameStub())
 
     screen.focused_control = "start"
     press(screen, pygame.K_RETURN)
@@ -1259,7 +1290,7 @@ def test_setup_failed_start_keeps_text_input_active_after_rollback(monkeypatch):
         theme,
         assets,
         manager.switch_to,
-        game_factory=lambda _names, _index, _seed: object(),
+        starter=lambda _config: object(),
     )
     manager.register(ScreenId.SETUP, setup)
     manager.register(ScreenId.GAME, GameScreen(theme, assets, manager.switch_to))
@@ -1283,11 +1314,11 @@ def test_setup_failed_start_keeps_text_input_active_after_rollback(monkeypatch):
 def test_setup_validation_rejects_directly_assigned_over_length_name():
     calls = []
 
-    def factory(names, first_player_index, seed):
-        calls.append((names, first_player_index, seed))
+    def starter(config):
+        calls.append(config)
         return object()
 
-    screen, _switches = make_setup_screen(game_factory=factory)
+    screen, _switches = make_setup_screen(starter=starter)
     screen.name_1 = "X" * 41
     screen.focused_control = "start"
 
@@ -1300,7 +1331,7 @@ def test_setup_validation_rejects_directly_assigned_over_length_name():
     press(screen, pygame.K_RETURN)
 
     assert screen.error_message is None
-    assert calls == [(["X" * 40, "Player 2"], 0, None)]
+    assert calls == [default_config(names=("X" * 40, "Player 2"))]
 
 
 def test_blit_text_clips_render_to_longest_fitting_prefix():
@@ -1388,7 +1419,7 @@ def test_setup_radio_labels_strip_names_and_fallback_to_player_slot():
     ):
         expected_row = pygame.Surface(rect.size)
         expected_row.fill(theme.background)
-        marker = pygame.Rect(4, 4, 20, 20)
+        marker = pygame.Rect(3, 3, 14, 14)
         selected = index == 0
         color = theme.accent if selected else theme.text
         pygame.draw.rect(
@@ -1396,7 +1427,7 @@ def test_setup_radio_labels_strip_names_and_fallback_to_player_slot():
         )
         label = font.render(label_text, True, color)
         expected_row.blit(
-            label, (36, rect.height // 2 - label.get_height() // 2)
+            label, (28, rect.height // 2 - label.get_height() // 2)
         )
         assert pygame.image.tobytes(
             actual_surface.subsurface(rect), "RGB"
@@ -1407,24 +1438,26 @@ def test_setup_mouse_hit_testing_follows_last_drawn_layout():
     game = object()
     calls = []
 
-    def factory(names, first_player_index, seed):
-        calls.append((names, first_player_index, seed))
+    def starter(config):
+        calls.append(config)
         return game
 
-    screen, switches = make_setup_screen(game_factory=factory)
+    screen, switches = make_setup_screen(starter=starter)
     draw_screen(screen, (800, 600))
 
-    assert screen._start_rect == pygame.Rect(24, 532, 160, 44)
+    assert screen._start_rect == pygame.Rect(24, 542, 160, 34)
     click_center(screen, screen._start_rect)
 
-    assert calls == [(["Player 1", "Player 2"], 0, None)]
+    config = default_config()
+    assert calls == [config]
     assert len(switches) == 1
     screen_id, payload = switches[0]
     assert screen_id is ScreenId.GAME
     assert isinstance(payload, GameStartPayload)
     assert payload.game is game
-    assert payload.game_factory is factory
-    assert payload.snapshot == SetupSnapshot(("Player 1", "Player 2"), 0)
+    assert payload.starter is starter
+    assert payload.snapshot == SetupSnapshot(("Player 1", "Player 2"), 0, config)
+    assert payload.series is None
 
 
 def test_setup_draws_four_players_at_800_by_600():
@@ -1435,11 +1468,11 @@ def test_setup_draws_four_players_at_800_by_600():
 
     assert surface.get_size() == (800, 600)
     assert len(screen._name_rects) == 4
-    assert screen._name_rects[-1].bottom == 344
-    assert screen._radio_rects[-1].bottom == 484
-    assert screen._error_rect.top == 500
-    assert screen._error_rect.bottom == 524
-    assert screen._start_rect == pygame.Rect(24, 532, 160, 44)
+    assert screen._name_rects[-1].bottom == 234
+    assert screen._radio_rects[-1].bottom == 323
+    assert screen._error_rect.top == 516
+    assert screen._error_rect.bottom == 536
+    assert screen._start_rect == pygame.Rect(24, 542, 160, 34)
     assert screen._start_rect.bottom <= layout.content_rect.bottom
 
 
@@ -1452,6 +1485,12 @@ def test_setup_focus_navigation_and_advancement():
     press(screen, pygame.K_TAB)
     assert screen.focused_control == "starting"
     press(screen, pygame.K_TAB)
+    assert screen.focused_control == "board"
+    press(screen, pygame.K_TAB)
+    assert screen.focused_control == "timed"
+    press(screen, pygame.K_TAB)
+    assert screen.focused_control == "match"
+    press(screen, pygame.K_TAB)
     assert screen.focused_control == "start"
     press(screen, pygame.K_TAB)
     assert screen.focused_control == "count"
@@ -1462,6 +1501,12 @@ def test_setup_focus_navigation_and_advancement():
     assert screen.focused_control == "count"
     press(screen, pygame.K_TAB, mod=pygame.KMOD_SHIFT)
     assert screen.focused_control == "start"
+    press(screen, pygame.K_TAB, mod=pygame.KMOD_SHIFT)
+    assert screen.focused_control == "match"
+    press(screen, pygame.K_TAB, mod=pygame.KMOD_SHIFT)
+    assert screen.focused_control == "timed"
+    press(screen, pygame.K_TAB, mod=pygame.KMOD_SHIFT)
+    assert screen.focused_control == "board"
     press(screen, pygame.K_TAB, mod=pygame.KMOD_SHIFT)
     assert screen.focused_control == "starting"
     press(screen, pygame.K_TAB, mod=pygame.KMOD_SHIFT)
@@ -1493,20 +1538,26 @@ def test_setup_focus_navigation_and_advancement():
     press(screen, pygame.K_RETURN)
     assert screen.focused_control == "starting"
     press(screen, pygame.K_SPACE)
+    assert screen.focused_control == "board"
+    press(screen, pygame.K_RETURN)
+    assert screen.focused_control == "timed"
+    press(screen, pygame.K_SPACE)
+    assert screen.focused_control == "match"
+    press(screen, pygame.K_RETURN)
     assert screen.focused_control == "start"
     screen.focused_control = "starting"
     press(screen, pygame.K_RETURN)
-    assert screen.focused_control == "start"
+    assert screen.focused_control == "board"
 
 
 def test_setup_validation_reports_first_error_in_order():
     calls = []
 
-    def factory(names, first_player_index, seed):
-        calls.append((names, first_player_index, seed))
+    def starter(config):
+        calls.append(config)
         return object()
 
-    screen, switches = make_setup_screen(game_factory=factory, seed=7)
+    screen, switches = make_setup_screen(starter=starter, seed=7)
 
     def attempt():
         screen.focused_control = "start"
@@ -1562,7 +1613,7 @@ def test_setup_validation_reports_first_error_in_order():
 
 
 def test_setup_validation_runs_only_on_start_and_edits_clear_error():
-    screen, _ = make_setup_screen(game_factory=lambda _names, _index, _seed: object())
+    screen, _ = make_setup_screen(starter=lambda _config: object())
     screen.name_1 = ""
     assert screen.error_message is None
 
@@ -1606,7 +1657,7 @@ def test_setup_validation_runs_only_on_start_and_edits_clear_error():
     assert screen.error_message is None
 
 
-def test_setup_missing_factory_raises_only_on_valid_start():
+def test_setup_missing_starter_raises_only_on_valid_start():
     screen, _ = make_setup_screen()
     screen.name_1 = ""
     screen.focused_control = "start"
@@ -1616,20 +1667,20 @@ def test_setup_missing_factory_raises_only_on_valid_start():
     screen.name_1 = " Alice "
     screen.name_2 = " Bob "
     screen.focused_control = "start"
-    with pytest.raises(RuntimeError, match="no game factory is configured"):
+    with pytest.raises(RuntimeError, match="no starter is configured"):
         press(screen, pygame.K_RETURN)
     assert screen.error_message is None
 
 
-def test_setup_valid_start_calls_factory_and_switches_with_payload():
+def test_setup_valid_start_calls_starter_and_switches_with_payload():
     game = object()
     calls = []
 
-    def factory(names, first_player_index, seed):
-        calls.append((names, first_player_index, seed))
+    def starter(config):
+        calls.append(config)
         return game
 
-    screen, switches = make_setup_screen(game_factory=factory, seed=42)
+    screen, switches = make_setup_screen(starter=starter, seed=42)
     screen.name_1 = " Alice "
     screen.name_2 = " Bob "
     screen.starting_player_index = 1
@@ -1637,25 +1688,29 @@ def test_setup_valid_start_calls_factory_and_switches_with_payload():
 
     press(screen, pygame.K_RETURN)
 
-    assert calls == [(["Alice", "Bob"], 1, 42)]
+    config = default_config(
+        names=("Alice", "Bob"), starting_player_index=1, seed=42
+    )
+    assert calls == [config]
     assert len(switches) == 1
     screen_id, payload = switches[0]
     assert screen_id is ScreenId.GAME
     assert isinstance(payload, GameStartPayload)
     assert payload.game is game
-    assert payload.game_factory is factory
-    assert payload.snapshot == SetupSnapshot(("Alice", "Bob"), 1)
+    assert payload.starter is starter
+    assert payload.snapshot == SetupSnapshot(("Alice", "Bob"), 1, config)
+    assert payload.series is None
     assert screen.error_message is None
 
 
 def test_setup_start_button_click_and_space_attempt_to_start():
     calls = []
 
-    def factory(names, first_player_index, seed):
-        calls.append((names, first_player_index, seed))
+    def starter(config):
+        calls.append(config)
         return object()
 
-    screen, switches = make_setup_screen(game_factory=factory, seed=3)
+    screen, switches = make_setup_screen(starter=starter, seed=3)
     screen.focused_control = "start"
     press(screen, pygame.K_SPACE)
     assert len(calls) == 1
@@ -1669,19 +1724,19 @@ def test_setup_start_button_click_and_space_attempt_to_start():
     assert switches[0][0] is ScreenId.GAME
 
 
-def test_app_start_flow_passes_factory_seed_and_sets_game_screen():
+def test_app_start_flow_passes_starter_seed_and_sets_game_screen():
     game = GameStub()
     calls = []
 
-    def factory(names, first_player_index, seed):
-        calls.append((names, first_player_index, seed))
+    def starter(config):
+        calls.append(config)
         return game
 
-    app = App(game_factory=factory, seed=42)
+    app = App(starter=starter, seed=42)
 
     assert app.step(events=start_setup_events()) is True
 
-    assert calls == [(["Player 1", "Player 2"], 0, 42)]
+    assert calls == [default_config(seed=42)]
     assert app.manager.current_screen_id is ScreenId.GAME
     assert app.manager.current_screen.game is game
 
@@ -1714,31 +1769,31 @@ def test_app_returning_to_setup_from_result_resets_form():
     assert setup.focused_control == "name_1"
 
 
-def test_main_passes_factory_and_seed_to_app(monkeypatch):
+def test_main_passes_starter_and_seed_to_app(monkeypatch):
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
     seen = []
 
     class FakeApp:
-        def __init__(self, game_factory=None, seed=None):
-            seen.append((game_factory, seed))
+        def __init__(self, starter=None, seed=None):
+            seen.append((starter, seed))
 
         def run(self):
             pass
 
     monkeypatch.setattr(app_module, "App", FakeApp)
-    factory = object()
+    starter = object()
 
-    assert main(game_factory=factory, seed=42) is None
-    assert seen == [(factory, 42)]
+    assert main(starter=starter, seed=42) is None
+    assert seen == [(starter, 42)]
 
 
 def test_create_game_with_seed_42_deals_identical_games():
-    from latice import __main__ as main_module
     from latice.board import BOARD_SIZE
+    from latice.game_factory import create_game
 
     names = ["Alice", "Bob", "Cara"]
-    first = main_module.create_game(names, 1, seed=42)
-    second = main_module.create_game(names, 1, seed=42)
+    first = create_game(names, 1, seed=42)
+    second = create_game(names, 1, seed=42)
 
     assert [player.name for player in first.players] == names
     assert first.current_player_index == 1
@@ -1750,22 +1805,22 @@ def test_create_game_with_seed_42_deals_identical_games():
         assert left.pool == right.pool
 
 
-def test_module_main_forwards_factory_and_seed_to_ui_main(monkeypatch):
+def test_module_main_forwards_starter_and_seed_to_ui_main(monkeypatch):
     from latice import __main__ as main_module
 
     calls = []
 
-    def fake_main(game_factory=None, seed=None):
-        calls.append((game_factory, seed))
+    def fake_main(starter=None, seed=None):
+        calls.append((starter, seed))
 
     monkeypatch.setattr(app_module, "main", fake_main)
-    factory = object()
+    starter = object()
 
-    assert main_module.main(game_factory=factory, seed=42) is None
-    assert calls == [(factory, 42)]
+    assert main_module.main(starter=starter, seed=42) is None
+    assert calls == [(starter, 42)]
 
     assert main_module.main() is None
-    assert calls[-1] == (main_module.create_game, None)
+    assert calls[-1] == (None, None)
 
 
 def test_ui_modules_do_not_import_rules_modules():
@@ -3319,7 +3374,7 @@ def test_game_screen_hit_testing_follows_resize_through_app_step():
     tile = Tile(Color.YELLOW, Shape.FEATHER)
     game = make_placement_game(rack_tiles=[tile])
     place_calls = spy_place_tile(game)
-    app = App(game_factory=lambda _names, _index, _seed: game)
+    app = App(starter=lambda _config: game)
     app.manager.switch_to(ScreenId.GAME, game)
     screen = app.manager.current_screen
 
@@ -6089,16 +6144,14 @@ def test_game_screen_new_game_replaces_finished_game_and_resets_input_state():
     new_game = Game(Board(), [make_player("Alice"), make_player("Bob")], 0)
     calls = []
 
-    def factory(names, starting_player_index, seed):
-        calls.append((names, starting_player_index, seed))
+    def starter(config):
+        calls.append(config)
         return new_game
 
+    config = default_config(names=("Alice", "Bob"), starting_player_index=1)
+    snapshot = SetupSnapshot(("Alice", "Bob"), 1, config)
     screen, _theme, _assets, switches = make_render_screen()
-    screen.enter(
-        GameStartPayload(
-            old_game, factory, SetupSnapshot(("Alice", "Bob"), 1)
-        )
-    )
+    screen.enter(GameStartPayload(old_game, starter, snapshot, None))
     screen.selected_index = 1
     screen.dragging = True
     screen._pressed_was_selected = True
@@ -6116,8 +6169,8 @@ def test_game_screen_new_game_replaces_finished_game_and_resets_input_state():
     assert new_button.enabled is True
     click_center(screen, new_button.rect)
 
-    assert calls == [(["Alice", "Bob"], 1, None)]
-    assert isinstance(calls[0][0], list)
+    assert calls == [config]
+    assert isinstance(calls[0].names, tuple)
     assert screen.game is new_game
     assert screen._overlay_visible() is False
     assert screen.selected_index is None
@@ -6131,8 +6184,9 @@ def test_game_screen_new_game_replaces_finished_game_and_resets_input_state():
     assert screen.pending_action is None
     assert screen.wind_index is None
     assert screen.wind_source is None
-    assert screen._game_factory is factory
-    assert screen._setup_snapshot == SetupSnapshot(("Alice", "Bob"), 1)
+    assert screen._starter is starter
+    assert screen._setup_snapshot == snapshot
+    assert screen._series is None
     assert switches == []
 
 
@@ -6145,8 +6199,8 @@ def test_game_screen_new_game_failure_keeps_state_and_retries(failure):
     new_game = Game(Board(), [make_player("Alice"), make_player("Bob")], 0)
     calls = []
 
-    def factory(names, starting_player_index, seed):
-        calls.append((list(names), starting_player_index, seed))
+    def starter(config):
+        calls.append(config)
         if len(calls) == 1:
             if failure == "raises":
                 raise RuntimeError("boom")
@@ -6157,12 +6211,10 @@ def test_game_screen_new_game_failure_keeps_state_and_retries(failure):
             return object()
         return new_game
 
+    config = default_config(names=("Alice", "Bob"), seed=42)
+    snapshot = SetupSnapshot(("Alice", "Bob"), 0, config)
     screen, theme, _assets, switches = make_render_screen()
-    screen.enter(
-        GameStartPayload(
-            old_game, factory, SetupSnapshot(("Alice", "Bob"), 0)
-        )
-    )
+    screen.enter(GameStartPayload(old_game, starter, snapshot, None))
     layout = compute_layout((1200, 800))
     new_button = screen._overlay_buttons(layout)[0]
     before = snapshot_game(old_game)
@@ -6170,6 +6222,7 @@ def test_game_screen_new_game_failure_keeps_state_and_retries(failure):
     click_center(screen, new_button.rect)
 
     assert len(calls) == 1
+    assert calls[0] == dataclasses.replace(config, seed=None)
     assert screen.game is old_game
     assert screen._overlay_visible() is True
     assert snapshot_game(old_game) == before
@@ -6185,7 +6238,7 @@ def test_game_screen_new_game_failure_keeps_state_and_retries(failure):
     click_center(screen, new_button.rect)
 
     assert len(calls) == 2
-    assert calls[1] == (["Alice", "Bob"], 0, None)
+    assert calls[1] == dataclasses.replace(config, seed=None)
     assert screen.game is new_game
     assert screen._overlay_visible() is False
 
@@ -6194,47 +6247,48 @@ def test_game_screen_failed_enter_keeps_existing_game_and_context():
     players = [make_player("Alice", rack=[feather_tile()]), make_player("Bob")]
     old_game = make_finished_game(players, players[0], EndReason.FORCED_PASS)
     new_game = Game(Board(), [make_player("Alice"), make_player("Bob")], 0)
-    snapshot = SetupSnapshot(("Alice", "Bob"), 0)
+    config = default_config(names=("Alice", "Bob"))
+    snapshot = SetupSnapshot(("Alice", "Bob"), 0, config)
 
-    def factory(_names, _index, _seed):
+    def starter(_config):
         return new_game
 
     screen, _theme, _assets, _switches = make_render_screen()
-    screen.enter(GameStartPayload(old_game, factory, snapshot))
+    screen.enter(GameStartPayload(old_game, starter, snapshot, None))
 
     with pytest.raises(TypeError):
         screen.enter(object())
 
     assert screen.game is old_game
     assert screen._overlay_visible() is True
-    assert screen._game_factory is factory
+    assert screen._starter is starter
     assert screen._setup_snapshot == snapshot
+    assert screen._series is None
     new_button = screen._overlay_buttons(compute_layout((1200, 800)))[0]
     assert new_button.enabled is True
 
 
-def test_game_screen_plain_game_enter_clears_factory_and_snapshot():
+def test_game_screen_plain_game_enter_clears_starter_and_snapshot():
     players = [make_player("Alice", rack=[feather_tile()]), make_player("Bob")]
     finished_game = make_finished_game(
         players, players[0], EndReason.FORCED_PASS
     )
     new_game = Game(Board(), [make_player("Alice"), make_player("Bob")], 0)
+    config = default_config(names=("Alice", "Bob"))
+    snapshot = SetupSnapshot(("Alice", "Bob"), 0, config)
 
-    def factory(_names, _index, _seed):
+    def starter(_config):
         return new_game
 
     screen, _theme, _assets, _switches = make_render_screen()
-    screen.enter(
-        GameStartPayload(
-            finished_game, factory, SetupSnapshot(("Alice", "Bob"), 0)
-        )
-    )
+    screen.enter(GameStartPayload(finished_game, starter, snapshot, object()))
 
     screen.enter(new_game)
 
     assert screen.game is new_game
-    assert screen._game_factory is None
+    assert screen._starter is None
     assert screen._setup_snapshot is None
+    assert screen._series is None
     assert (
         screen._overlay_buttons(compute_layout((1200, 800)))[0].enabled
         is False
@@ -6270,7 +6324,7 @@ def test_game_screen_overlay_buttons_follow_resize():
     assert switches == [(ScreenId.SETUP, None)]
 
 
-def test_app_new_game_after_setup_uses_factory_snapshot_and_seed_none():
+def test_app_new_game_after_setup_uses_starter_snapshot_and_seed_none():
     first_players = [
         make_player("Alice", pool=[], rack=[feather_tile()]),
         make_player("Bob", pool=[], rack=[feather_tile(), feather_tile()]),
@@ -6283,20 +6337,23 @@ def test_app_new_game_after_setup_uses_factory_snapshot_and_seed_none():
     )
     calls = []
 
-    def factory(names, starting_player_index, seed):
-        calls.append((names, starting_player_index, seed))
+    def starter(config):
+        calls.append(config)
         if len(calls) == 1:
             return first_game
         return second_game
 
-    app = App(game_factory=factory, seed=42)
+    app = App(starter=starter, seed=42)
     setup = app.manager.current_screen
     setup.name_1 = " Alice "
     setup.name_2 = " Bob "
     setup.starting_player_index = 1
     setup.focused_control = "start"
     assert app.step(events=[keydown(pygame.K_RETURN)]) is True
-    assert calls == [(["Alice", "Bob"], 1, 42)]
+    config = default_config(
+        names=("Alice", "Bob"), starting_player_index=1, seed=42
+    )
+    assert calls == [config]
     assert app.manager.current_screen_id is ScreenId.GAME
     screen = app.manager.current_screen
     assert screen.game is first_game
@@ -6309,10 +6366,7 @@ def test_app_new_game_after_setup_uses_factory_snapshot_and_seed_none():
         )
     )
 
-    assert calls == [
-        (["Alice", "Bob"], 1, 42),
-        (["Alice", "Bob"], 1, None),
-    ]
+    assert calls == [config, dataclasses.replace(config, seed=None)]
     assert screen.game is second_game
     assert screen._overlay_visible() is False
 
@@ -6320,7 +6374,7 @@ def test_app_new_game_after_setup_uses_factory_snapshot_and_seed_none():
 def test_app_return_to_setup_from_game_overlay_resets_setup_form():
     players = [make_player("Alice", rack=[feather_tile()]), make_player("Bob")]
     game = make_finished_game(players, players[0], EndReason.FORCED_PASS)
-    app = App(game_factory=lambda _names, _index, _seed: game)
+    app = App(starter=lambda _config: game)
     setup = app.manager.current_screen
     assert app.step(events=start_setup_events()) is True
     setup.player_count = 4
@@ -6348,3 +6402,587 @@ def test_app_return_to_setup_from_game_overlay_resets_setup_form():
     )
     assert setup.starting_player_index == 0
     assert setup.error_message is None
+
+
+def test_setup_enums_and_config_match_spec():
+    assert [member.name for member in SetupBoard] == [
+        "STANDARD",
+        "TOURNAMENT",
+        "KIDDIE",
+        "FAST_START",
+        "SPIKE",
+        "ENDGAME",
+    ]
+    assert [member.name for member in SetupTimer] == [
+        "NONE",
+        "TURN_TIMER",
+        "REGULATION",
+        "BLITZ",
+        "BULLET",
+    ]
+    assert [member.name for member in SetupMatch] == [
+        "SINGLE",
+        "NORMAL",
+        "CHAMPIONSHIP",
+    ]
+    config = default_config()
+    assert config.names == ("Player 1", "Player 2")
+    with pytest.raises(FrozenInstanceError):
+        config.seed = 1
+
+
+MODE_CASES = [
+    ("board", "_board_rects", tuple(SetupBoard), "board"),
+    ("timed", "_timed_rects", tuple(SetupTimer), "timed"),
+    ("match", "_match_rects", tuple(SetupMatch), "match"),
+]
+
+
+@pytest.mark.parametrize(("attribute", "rects_attr", "options", "focus"), MODE_CASES)
+def test_setup_mode_click_selects_each_option_updates_hint_and_focuses(
+    attribute, rects_attr, options, focus
+):
+    for target in options:
+        screen, _ = make_setup_screen()
+        if target is options[0]:
+            setattr(screen, attribute, options[-1])
+            screen.hint_message = screen._build_hint()
+        screen.error_message = "bad"
+        old_hint = screen.hint_message
+        rects = getattr(screen, rects_attr)
+        click_center(screen, rects[options.index(target)])
+
+        assert getattr(screen, attribute) is target
+        assert screen.focused_control == focus
+        assert screen.error_message is None
+        assert screen.hint_message == screen._build_hint()
+        assert screen.hint_message != old_hint
+
+
+@pytest.mark.parametrize(("attribute", "rects_attr", "options", "focus"), MODE_CASES)
+def test_setup_mode_keyboard_cycles_each_option_with_wrap_and_clears_error(
+    attribute, rects_attr, options, focus
+):
+    screen, _ = make_setup_screen()
+    screen.focused_control = focus
+    seen = []
+    for _ in range(len(options) + 1):
+        press(screen, pygame.K_RIGHT)
+        seen.append(getattr(screen, attribute))
+    assert seen == [*options[1:], options[0], options[1]]
+
+    for key in (pygame.K_LEFT, pygame.K_UP):
+        setattr(screen, attribute, options[0])
+        screen.hint_message = screen._build_hint()
+        screen.error_message = "bad"
+        press(screen, key)
+        assert getattr(screen, attribute) is options[-1]
+        assert screen.error_message is None
+        assert screen.hint_message == screen._build_hint()
+
+    setattr(screen, attribute, options[0])
+    screen.hint_message = screen._build_hint()
+    press(screen, pygame.K_DOWN)
+    assert getattr(screen, attribute) is options[1]
+    press(screen, pygame.K_UP)
+    assert getattr(screen, attribute) is options[0]
+    press(screen, pygame.K_LEFT)
+    assert getattr(screen, attribute) is options[-1]
+    press(screen, pygame.K_RIGHT)
+    assert getattr(screen, attribute) is options[0]
+
+
+@pytest.mark.parametrize(
+    ("control", "next_control"),
+    [("board", "timed"), ("timed", "match"), ("match", "start")],
+)
+def test_setup_mode_group_return_and_space_advance_focus(
+    control, next_control
+):
+    screen, _ = make_setup_screen()
+    for key in (pygame.K_RETURN, pygame.K_SPACE):
+        screen.focused_control = control
+        press(screen, key)
+        assert screen.focused_control == next_control
+
+
+BOARD_HINT_TOKENS = {
+    SetupBoard.STANDARD: ("Standard", "standard scoring"),
+    SetupBoard.TOURNAMENT: ("Tournament-style", "dealt evenly"),
+    SetupBoard.KIDDIE: ("one-move turns", "no wind tiles"),
+    SetupBoard.FAST_START: ("9 pre-placed tiles", "1 sunstone"),
+    SetupBoard.SPIKE: ("21 pre-placed tiles", "1 sunstone", "1 halfstone"),
+    SetupBoard.ENDGAME: ("33 pre-placed tiles", "2 sunstones"),
+}
+MATCH_HINT_TOKENS = {
+    SetupMatch.SINGLE: ("1 win",),
+    SetupMatch.NORMAL: ("2 wins",),
+    SetupMatch.CHAMPIONSHIP: ("3 wins",),
+}
+
+
+def timed_hint_tokens(timed):
+    if timed is SetupTimer.NONE:
+        return ("No timer",)
+    if timed is SetupTimer.TURN_TIMER:
+        return (f"{TurnTimer.duration_seconds} seconds",)
+    preset = ChessPreset[timed.name]
+    return (
+        f"{preset.initial_seconds} seconds",
+        f"{preset.increment_seconds}-second increment",
+    )
+
+
+@pytest.mark.parametrize("board", list(SetupBoard))
+def test_setup_board_hint_names_selected_effect(board):
+    screen, _ = make_setup_screen()
+
+    click_center(screen, screen._board_rects[BOARD_OPTIONS.index(board)])
+
+    assert screen.board is board
+    for token in BOARD_HINT_TOKENS[board]:
+        assert token in screen.hint_message
+
+
+@pytest.mark.parametrize("timed", list(SetupTimer))
+def test_setup_timed_hint_names_selected_effect(timed):
+    screen, _ = make_setup_screen()
+
+    click_center(screen, screen._timed_rects[TIMER_OPTIONS.index(timed)])
+
+    assert screen.timed is timed
+    for token in timed_hint_tokens(timed):
+        assert token in screen.hint_message
+
+
+@pytest.mark.parametrize("match", list(SetupMatch))
+def test_setup_match_hint_names_selected_effect(match):
+    screen, _ = make_setup_screen()
+
+    click_center(screen, screen._match_rects[MATCH_OPTIONS.index(match)])
+
+    assert screen.match is match
+    for token in MATCH_HINT_TOKENS[match]:
+        assert token in screen.hint_message
+
+
+@pytest.mark.parametrize("size", [(800, 600), (1200, 800)])
+def test_setup_hint_renders_in_full_and_names_each_selected_effect(size):
+    pygame.font.init()
+    theme = Theme()
+    hint_font = theme.get_font(HINT_FONT_SIZE)
+    for board in BOARD_OPTIONS:
+        for timed in TIMER_OPTIONS:
+            for match in MATCH_OPTIONS:
+                screen, _ = make_setup_screen()
+                screen.board = board
+                screen.timed = timed
+                screen.match = match
+                screen.hint_message = screen._build_hint()
+                surface, _layout = draw_screen(screen, size)
+                rect = screen._hint_rect
+                assert (
+                    hint_font.size(screen.hint_message)[0] <= rect.width - 4
+                )
+                assert (
+                    Screen._fit_text(
+                        hint_font, screen.hint_message, rect.width - 4
+                    )
+                    == screen.hint_message
+                )
+                expected = pygame.Surface(rect.size)
+                expected.fill(theme.background)
+                rendered = hint_font.render(
+                    screen.hint_message, True, theme.text
+                )
+                expected.blit(
+                    rendered,
+                    (4, rect.height // 2 - rendered.get_height() // 2),
+                )
+                assert pygame.image.tobytes(
+                    surface.subsurface(rect), "RGB"
+                ) == pygame.image.tobytes(expected, "RGB")
+                tokens = (
+                    *BOARD_HINT_TOKENS[board],
+                    *timed_hint_tokens(timed),
+                    *MATCH_HINT_TOKENS[match],
+                )
+                for token in tokens:
+                    assert token in screen.hint_message
+
+
+@pytest.mark.parametrize("option", list(SetupBoard))
+def test_setup_each_board_option_starts_with_expected_config(option):
+    game = GameStub()
+    calls = []
+
+    def starter(config):
+        calls.append(config)
+        return game
+
+    screen, switches = make_setup_screen(starter=starter)
+    click_center(screen, screen._board_rects[BOARD_OPTIONS.index(option)])
+    click_center(screen, screen._start_rect)
+
+    assert calls == [default_config(board=option)]
+    assert switches[0][1].game is game
+
+
+@pytest.mark.parametrize("option", list(SetupTimer))
+def test_setup_each_timed_option_starts_with_expected_config(option):
+    game = GameStub()
+    calls = []
+
+    def starter(config):
+        calls.append(config)
+        return game
+
+    screen, switches = make_setup_screen(starter=starter)
+    click_center(screen, screen._timed_rects[TIMER_OPTIONS.index(option)])
+    click_center(screen, screen._start_rect)
+
+    assert calls == [default_config(timed=option)]
+    assert switches[0][1].game is game
+
+
+@pytest.mark.parametrize("option", list(SetupMatch))
+def test_setup_each_match_option_starts_with_expected_config(option):
+    game = GameStub()
+    series = SimpleNamespace(current_game=game)
+    calls = []
+
+    def starter(config):
+        calls.append(config)
+        return game if config.match is SetupMatch.SINGLE else series
+
+    screen, switches = make_setup_screen(starter=starter)
+    click_center(screen, screen._match_rects[MATCH_OPTIONS.index(option)])
+    click_center(screen, screen._start_rect)
+
+    assert calls == [default_config(match=option)]
+    payload = switches[0][1]
+    assert isinstance(payload, GameStartPayload)
+    assert payload.game is game
+    if option is SetupMatch.SINGLE:
+        assert payload.series is None
+    else:
+        assert payload.series is series
+
+
+@pytest.mark.parametrize("player_count", [3, 4])
+@pytest.mark.parametrize(
+    "timed", [SetupTimer.REGULATION, SetupTimer.BLITZ, SetupTimer.BULLET]
+)
+def test_setup_chess_clock_rejects_three_or_four_players_without_starting(
+    player_count, timed
+):
+    calls = []
+
+    def starter(config):
+        calls.append(config)
+        return object()
+
+    screen, switches = make_setup_screen(starter=starter)
+    click_center(screen, screen._count_button_rects[player_count - 2])
+    click_center(screen, screen._timed_rects[TIMER_OPTIONS.index(timed)])
+    screen.focused_control = "start"
+    press(screen, pygame.K_RETURN)
+
+    assert screen.error_message == "Chess clocks require exactly two players."
+    assert calls == []
+    assert switches == []
+
+    click_center(screen, screen._timed_rects[TIMER_OPTIONS.index(SetupTimer.NONE)])
+    assert screen.error_message is None
+
+
+@pytest.mark.parametrize("player_count", [2, 3, 4])
+def test_setup_turn_timer_starts_for_two_three_and_four_players(player_count):
+    game = GameStub()
+    calls = []
+
+    def starter(config):
+        calls.append(config)
+        return game
+
+    screen, switches = make_setup_screen(starter=starter)
+    click_center(screen, screen._count_button_rects[player_count - 2])
+    click_center(
+        screen,
+        screen._timed_rects[TIMER_OPTIONS.index(SetupTimer.TURN_TIMER)],
+    )
+    click_center(screen, screen._start_rect)
+
+    names = tuple(f"Player {slot}" for slot in range(1, player_count + 1))
+    assert calls == [
+        default_config(names=names, timed=SetupTimer.TURN_TIMER)
+    ]
+    assert switches[0][0] is ScreenId.GAME
+
+
+def test_setup_mode_validation_runs_after_name_and_starting_errors():
+    calls = []
+
+    def starter(config):
+        calls.append(config)
+        return object()
+
+    screen, switches = make_setup_screen(starter=starter)
+    click_center(screen, screen._count_button_rects[1])
+    click_center(
+        screen,
+        screen._timed_rects[TIMER_OPTIONS.index(SetupTimer.REGULATION)],
+    )
+    screen.name_1 = ""
+    screen.focused_control = "start"
+    press(screen, pygame.K_RETURN)
+    assert screen.error_message == "Player 1 name must not be empty."
+
+    screen.name_1 = "Alice"
+    screen.name_2 = "Bob"
+    screen.name_3 = "Cara"
+    screen.starting_player_index = 9
+    press(screen, pygame.K_RETURN)
+    assert screen.error_message == "Select a starting player."
+
+    screen.starting_player_index = 0
+    press(screen, pygame.K_RETURN)
+    assert screen.error_message == "Chess clocks require exactly two players."
+    assert calls == []
+    assert switches == []
+
+
+@pytest.mark.parametrize("size", [(800, 600), (1200, 800)])
+def test_setup_four_player_form_fits_content_without_overlap(size):
+    screen, _ = make_setup_screen()
+    screen.player_count = 4
+
+    _surface, layout = draw_screen(screen, size)
+
+    rects = [
+        *screen._count_button_rects,
+        *screen._name_rects,
+        *screen._radio_rects,
+        screen._board_heading_rect,
+        *screen._board_rects,
+        screen._timed_heading_rect,
+        *screen._timed_rects,
+        screen._match_heading_rect,
+        *screen._match_rects,
+        screen._hint_rect,
+        screen._error_rect,
+        screen._start_rect,
+    ]
+    for rect in rects:
+        assert rect.width > 0
+        assert rect.height > 0
+        assert layout.content_rect.contains(rect), (size, rect)
+    for index, left in enumerate(rects):
+        for right in rects[index + 1 :]:
+            assert not left.colliderect(right), (size, left, right)
+
+
+def test_default_starter_single_game_has_no_series():
+    result = app_module.default_starter(
+        default_config(
+            board=SetupBoard.FAST_START, timed=SetupTimer.TURN_TIMER
+        )
+    )
+
+    assert isinstance(result, Game)
+    assert not isinstance(result, MatchSeries)
+    assert len(result.board.empty_squares()) == 81 - 9
+    assert isinstance(result.clock, TurnTimer)
+
+
+@pytest.mark.parametrize(
+    ("match", "kind", "wins_needed"),
+    [
+        (SetupMatch.NORMAL, MatchKind.NORMAL, 2),
+        (SetupMatch.CHAMPIONSHIP, MatchKind.CHAMPIONSHIP, 3),
+    ],
+)
+def test_default_starter_match_builds_series_with_first_game(
+    match, kind, wins_needed
+):
+    result = app_module.default_starter(default_config(match=match))
+
+    assert isinstance(result, MatchSeries)
+    assert result.kind is kind
+    assert result.wins_needed == wins_needed
+    assert isinstance(result.current_game, Game)
+    assert [player.name for player in result.current_game.players] == [
+        "Player 1",
+        "Player 2",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("board", "preplaced", "sunstones", "halfstones"),
+    [
+        (SetupBoard.FAST_START, 9, 1, 0),
+        (SetupBoard.SPIKE, 21, 1, 1),
+        (SetupBoard.ENDGAME, 33, 2, 0),
+    ],
+)
+def test_default_starter_preset_boards_are_preplaced_with_stones(
+    board, preplaced, sunstones, halfstones
+):
+    game = app_module.default_starter(default_config(board=board))
+
+    assert isinstance(game, Game)
+    assert len(game.board.empty_squares()) == 81 - preplaced
+    for player in game.players:
+        assert player.sunstones == sunstones
+        assert player.halfstones == halfstones
+
+
+def test_default_starter_kiddie_board_sets_kiddie_scoring():
+    game = app_module.default_starter(
+        default_config(board=SetupBoard.KIDDIE)
+    )
+
+    assert isinstance(game, Game)
+    assert game._mode is ScoringMode.KIDDIE
+
+
+@pytest.mark.parametrize(
+    ("timed", "clock_type", "preset"),
+    [
+        (SetupTimer.TURN_TIMER, TurnTimer, None),
+        (SetupTimer.REGULATION, ChessClock, ChessPreset.REGULATION),
+        (SetupTimer.BLITZ, ChessClock, ChessPreset.BLITZ),
+        (SetupTimer.BULLET, ChessClock, ChessPreset.BULLET),
+    ],
+)
+def test_default_starter_timed_modes_construct_expected_clock(
+    timed, clock_type, preset
+):
+    game = app_module.default_starter(default_config(timed=timed))
+
+    assert isinstance(game, Game)
+    assert isinstance(game.clock, clock_type)
+    if preset is None:
+        assert game.clock.duration_seconds == 60
+    else:
+        assert game.clock.preset is preset
+        assert game.clock.increment_seconds == preset.increment_seconds
+        remaining = game.clock.remaining_seconds
+        assert abs(remaining[0] - preset.initial_seconds) < 1
+        assert remaining[1] == float(preset.initial_seconds)
+
+
+@pytest.mark.parametrize(
+    ("timed", "clock_type"),
+    [(SetupTimer.TURN_TIMER, TurnTimer), (SetupTimer.BLITZ, ChessClock)],
+)
+def test_default_starter_series_advance_gives_fresh_clock(timed, clock_type):
+    series = app_module.default_starter(
+        default_config(match=SetupMatch.NORMAL, timed=timed)
+    )
+    first_game = series.current_game
+    first_clock = first_game.clock
+    first_game._outcome = Outcome(
+        first_game.players[0], EndReason.FORCED_PASS
+    )
+
+    series.advance()
+
+    second_game = series.current_game
+    assert second_game is not first_game
+    assert isinstance(first_clock, clock_type)
+    assert isinstance(second_game.clock, clock_type)
+    assert second_game.clock is not first_clock
+    if timed is SetupTimer.BLITZ:
+        assert second_game.clock.preset is first_clock.preset
+
+
+def test_app_default_starter_single_and_match_payloads():
+    app = App()
+    setup = app.manager.current_screen
+    setup.focused_control = "start"
+    assert app.step(events=[keydown(pygame.K_RETURN)]) is True
+    screen = app.manager.current_screen
+    assert app.manager.current_screen_id is ScreenId.GAME
+    assert isinstance(screen.game, Game)
+    assert screen._series is None
+
+    app.manager.switch_to(ScreenId.SETUP)
+    setup = app.manager.current_screen
+    click_center(
+        screen=setup,
+        rect=setup._match_rects[MATCH_OPTIONS.index(SetupMatch.NORMAL)],
+    )
+    click_center(setup, setup._start_rect)
+    screen = app.manager.current_screen
+    assert isinstance(screen._series, MatchSeries)
+    assert screen._series.kind is MatchKind.NORMAL
+    assert screen.game is screen._series.current_game
+
+
+def test_game_screen_accepts_timeout_outcome_with_winner_payload():
+    players = [make_player("Alice", rack=[]), make_player("Bob")]
+    game = make_finished_game(players, players[0], EndReason.TIMEOUT)
+    screen, _theme, _assets, _switches = make_render_screen()
+
+    screen.enter(game)
+
+    assert screen.game is game
+    assert screen._overlay_visible() is True
+    assert screen._overlay_heading() == "Alice wins"
+
+
+def test_game_screen_new_game_replays_match_config_and_replaces_series():
+    players = [make_player("Alice", rack=[feather_tile()]), make_player("Bob")]
+    old_game = make_finished_game(players, players[0], EndReason.FORCED_PASS)
+    old_series = SimpleNamespace(current_game=old_game)
+    new_game = Game(Board(), [make_player("Alice"), make_player("Bob")], 0)
+    new_series = SimpleNamespace(current_game=new_game)
+    calls = []
+
+    def starter(config):
+        calls.append(config)
+        return new_series
+
+    config = default_config(
+        names=("Alice", "Bob"),
+        seed=42,
+        board=SetupBoard.SPIKE,
+        timed=SetupTimer.BLITZ,
+        match=SetupMatch.NORMAL,
+    )
+    snapshot = SetupSnapshot(("Alice", "Bob"), 0, config)
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(GameStartPayload(old_game, starter, snapshot, old_series))
+    new_button = screen._overlay_buttons(compute_layout((1200, 800)))[0]
+
+    click_center(screen, new_button.rect)
+
+    assert calls == [dataclasses.replace(config, seed=None)]
+    assert screen.game is new_game
+    assert screen._series is new_series
+    assert screen._setup_snapshot is snapshot
+
+
+def test_setup_enter_resets_mode_defaults_and_hint_after_mode_changes():
+    screen, _ = make_setup_screen()
+    click_center(
+        screen, screen._board_rects[BOARD_OPTIONS.index(SetupBoard.SPIKE)]
+    )
+    click_center(
+        screen,
+        screen._timed_rects[TIMER_OPTIONS.index(SetupTimer.BULLET)],
+    )
+    click_center(
+        screen,
+        screen._match_rects[MATCH_OPTIONS.index(SetupMatch.CHAMPIONSHIP)],
+    )
+    screen.error_message = "bad"
+
+    screen.enter()
+
+    assert screen.board is SetupBoard.STANDARD
+    assert screen.timed is SetupTimer.NONE
+    assert screen.match is SetupMatch.SINGLE
+    assert screen.hint_message == screen._build_hint()
+    assert screen.error_message is None
