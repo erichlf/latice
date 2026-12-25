@@ -79,11 +79,16 @@ BUTTON_HEIGHT = 40
 BUTTON_ROWS = 3
 BUTTON_STACK_HEIGHT = BUTTON_ROWS * BUTTON_HEIGHT + (BUTTON_ROWS - 1) * GAP
 STATUS_LINE_COUNT = 2
+SERIES_STATUS_LINE_COUNT = STATUS_LINE_COUNT + 1
 RACK_SLOT_COUNT = 5
 PLAYER_BLOCK_LINES = 4
 STONE_LINE_INDEX = PLAYER_BLOCK_LINES - 1
 TIMED_PLAYER_BLOCK_LINES = PLAYER_BLOCK_LINES + 1
 CLOCK_LINE_INDEX = PLAYER_BLOCK_LINES
+SERIES_PLAYER_BLOCK_LINES = PLAYER_BLOCK_LINES + 1
+SERIES_TIMED_PLAYER_BLOCK_LINES = TIMED_PLAYER_BLOCK_LINES + 1
+SERIES_WINS_LINE_INDEX = PLAYER_BLOCK_LINES
+SERIES_TIMED_WINS_LINE_INDEX = TIMED_PLAYER_BLOCK_LINES
 # Copies SUN_SQUARES and MOON_SQUARE from latice.board. Keep in sync:
 # UI modules intentionally do not import rules modules.
 LOCAL_MOON_SQUARE = (4, 4)
@@ -220,6 +225,7 @@ class PanelControl:
 
 class OverlayAction(Enum):
     NEW_GAME = auto()
+    NEXT_GAME = auto()
     RETURN_TO_SETUP = auto()
 
 
@@ -1164,6 +1170,24 @@ class GameScreen(Screen):
                     "game payload outcome immediate win must have a winner"
                 )
 
+    @staticmethod
+    def _validate_series(series: object, game: object | None) -> None:
+        if game is None:
+            raise TypeError("series requires a game")
+        player_names = {player.name for player in game.players}  # type: ignore[attr-defined]
+        wins = getattr(series, "wins", None)
+        if not isinstance(wins, dict) or set(wins) != player_names:
+            raise TypeError("series wins must be keyed by player names")
+        for value in wins.values():
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise TypeError("series wins must be non-negative ints")
+        for attr in ("wins_needed", "current_game_number"):
+            value = getattr(series, attr, None)
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise TypeError(f"series {attr} must be a positive int")
+        if not callable(getattr(series, "advance", None)):
+            raise TypeError("series must provide a callable advance")
+
     def enter(self, payload: object | None = None) -> None:
         if isinstance(payload, GameStartPayload):
             game = payload.game
@@ -1176,6 +1200,8 @@ class GameScreen(Screen):
             snapshot = None
             series = None
         self._validate_game_payload(game)
+        if series is not None:
+            self._validate_series(series, game)
         self.game = game  # type: ignore[assignment]
         self._starter = starter
         self._setup_snapshot = snapshot
@@ -1215,6 +1241,28 @@ class GameScreen(Screen):
             and game.outcome is not None
         )
 
+    def _pending_wins(self) -> dict[str, int]:
+        series = self._series
+        if series is None:
+            return {}
+        wins = dict(series.wins)
+        game = self.game
+        if game is not None and game.outcome is not None:
+            winner = game.outcome.winner
+            if winner is not None and winner.name in wins:
+                wins[winner.name] += 1
+        return wins
+
+    def _series_pending_finished(self) -> bool:
+        series = self._series
+        game = self.game
+        if series is None or game is None or game.outcome is None:
+            return False
+        winner = game.outcome.winner
+        if winner is None:
+            return False
+        return self._pending_wins().get(winner.name, 0) >= series.wins_needed
+
     @staticmethod
     def _remaining_count(player: PlayerProtocol) -> int:
         return len(player.pool) + len(player.rack)
@@ -1249,6 +1297,13 @@ class GameScreen(Screen):
             return ""
         winner = game.outcome.winner
         if winner is not None:
+            series = self._series
+            if series is not None:
+                if self._series_pending_finished():
+                    return f"{winner.name} wins the series"
+                return (
+                    f"{winner.name} wins game {series.current_game_number}"
+                )
             return f"{winner.name} wins"
         tied = [player.name for player in self._tied_players()]
         return f"{self._format_names(tied)} tie"
@@ -1283,15 +1338,28 @@ class GameScreen(Screen):
                 "tiles left."
             )
         tied = [player.name for player in self._tied_players()]
-        return (
+        reason = (
             f"No moves remain. {self._format_names(tied)} have the fewest "
             "tiles left."
         )
+        if self._series is not None:
+            reason += " The game will be replayed. No score change."
+        return reason
 
     def _overlay_count_lines(self) -> list[str]:
         game = self.game
         if game is None:
             return []
+        series = self._series
+        if series is not None:
+            wins = self._pending_wins()
+            return [
+                (
+                    f"{player.name}: {wins[player.name]} "
+                    f"of {series.wins_needed} wins"
+                )
+                for player in game.players
+            ]
         lines = []
         for player in game.players:
             count = self._remaining_count(player)
@@ -1327,13 +1395,22 @@ class GameScreen(Screen):
             OVERLAY_BUTTON_WIDTH,
             OVERLAY_BUTTON_HEIGHT,
         )
-        return [
-            OverlayButton(
+        if self._series is not None and not self._series_pending_finished():
+            first_button = OverlayButton(
+                new_rect,
+                "Next Game",
+                True,
+                OverlayAction.NEXT_GAME,
+            )
+        else:
+            first_button = OverlayButton(
                 new_rect,
                 "New Game",
                 self._can_start_new_game(),
                 OverlayAction.NEW_GAME,
-            ),
+            )
+        return [
+            first_button,
             OverlayButton(
                 return_rect,
                 "Return to Setup",
@@ -1352,10 +1429,27 @@ class GameScreen(Screen):
     def _run_overlay_action(self, action: OverlayAction) -> None:
         if action is OverlayAction.NEW_GAME:
             self._start_new_game()
+        elif action is OverlayAction.NEXT_GAME:
+            self._start_next_game()
         elif action is OverlayAction.RETURN_TO_SETUP:
             self.switch_to(ScreenId.SETUP)
         else:
             raise AssertionError(f"unknown overlay action: {action}")
+
+    def _start_next_game(self) -> None:
+        series = self._series
+        if series is None:
+            return
+        try:
+            series.advance()
+            new_game = getattr(series, "current_game", None)
+            if new_game is None:
+                raise TypeError("series current_game must not be None")
+            self._validate_game_payload(new_game)
+        except Exception:  # noqa: BLE001 - advance/validation failure must not crash
+            return
+        self.game = new_game  # type: ignore[assignment]
+        self._reset_input_state()
 
     def _start_new_game(self) -> None:
         starter = self._starter
@@ -2067,13 +2161,14 @@ class GameScreen(Screen):
         layout: Layout,
         player_count: int,
         line_count: int = PLAYER_BLOCK_LINES,
+        status_line_count: int = STATUS_LINE_COUNT,
     ) -> int:
         for size in PANEL_FONT_SIZES:
             linesize = self.theme.get_font(size).get_linesize()
             area = (
                 layout.panel_rect.height
                 - BUTTON_STACK_HEIGHT
-                - STATUS_LINE_COUNT * linesize
+                - status_line_count * linesize
                 - 2 * self.theme.gap
             )
             required = (
@@ -2118,6 +2213,8 @@ class GameScreen(Screen):
         *,
         clock_text: str = "",
         clock_color: tuple[int, int, int] | None = None,
+        wins_text: str = "",
+        wins_line_index: int = SERIES_WINS_LINE_INDEX,
     ) -> None:
         lines = [
             player.name,
@@ -2174,6 +2271,14 @@ class GameScreen(Screen):
                 self.theme.text if clock_color is None else clock_color,
                 clock_line,
             )
+        if wins_text:
+            wins_line = pygame.Rect(
+                block.x,
+                block.y + wins_line_index * linesize,
+                block.width,
+                linesize,
+            )
+            self._blit_text(surface, font, wins_text, self.theme.text, wins_line)
 
     def _draw_status_lines(
         self,
@@ -2189,17 +2294,31 @@ class GameScreen(Screen):
         inner_x = panel.x + self.theme.gap
         inner_width = panel.width - 2 * self.theme.gap
         stack_top = panel.bottom - BUTTON_STACK_HEIGHT
-        top = stack_top - self.theme.gap - STATUS_LINE_COUNT * linesize
-        texts = [
-            "Next move: Free"
-            if game.is_next_move_free
-            else "Next move: Paid",
-            (
-                f"Free moves: {game.free_moves_remaining}"
-                if game.free_moves_remaining > 0
-                else ""
-            ),
-        ]
+        series = self._series
+        line_count = (
+            SERIES_STATUS_LINE_COUNT
+            if series is not None
+            else STATUS_LINE_COUNT
+        )
+        top = stack_top - self.theme.gap - line_count * linesize
+        texts = []
+        if series is not None:
+            texts.append(
+                f"Game {series.current_game_number}. "
+                f"First to {series.wins_needed} wins."
+            )
+        texts.extend(
+            [
+                "Next move: Free"
+                if game.is_next_move_free
+                else "Next move: Paid",
+                (
+                    f"Free moves: {game.free_moves_remaining}"
+                    if game.free_moves_remaining > 0
+                    else ""
+                ),
+            ]
+        )
         for index, text in enumerate(texts):
             rect = pygame.Rect(
                 inner_x, top + index * linesize, inner_width, linesize
@@ -2235,13 +2354,29 @@ class GameScreen(Screen):
         game = self.game
         players = list(game.players) if game is not None else []
         clock = getattr(game, "clock", None) if game is not None else None
-        line_count = (
-            TIMED_PLAYER_BLOCK_LINES
-            if clock is not None
-            else PLAYER_BLOCK_LINES
-        )
+        series = self._series
+        if series is not None:
+            line_count = (
+                SERIES_TIMED_PLAYER_BLOCK_LINES
+                if clock is not None
+                else SERIES_PLAYER_BLOCK_LINES
+            )
+            status_line_count = SERIES_STATUS_LINE_COUNT
+            wins = (
+                self._pending_wins()
+                if self._overlay_visible()
+                else series.wins
+            )
+        else:
+            line_count = (
+                TIMED_PLAYER_BLOCK_LINES
+                if clock is not None
+                else PLAYER_BLOCK_LINES
+            )
+            status_line_count = STATUS_LINE_COUNT
+            wins = None
         font_size = self._select_panel_font_size(
-            layout, len(players), line_count
+            layout, len(players), line_count, status_line_count
         )
         font = self.theme.get_font(font_size)
         linesize = font.get_linesize()
@@ -2252,6 +2387,11 @@ class GameScreen(Screen):
             accent_player = self._winner()
         else:
             accent_player = game.current_player
+        wins_line_index = (
+            SERIES_TIMED_WINS_LINE_INDEX
+            if clock is not None
+            else SERIES_WINS_LINE_INDEX
+        )
         for index, player in enumerate(players):
             block = pygame.Rect(
                 inner_x,
@@ -2265,6 +2405,9 @@ class GameScreen(Screen):
                 clock_text, is_active_clock = self._clock_line(clock, index)
                 if clock.is_running and is_active_clock:
                     clock_color = self.theme.accent
+            wins_text = (
+                f"Wins: {wins[player.name]}" if wins is not None else ""
+            )
             self._draw_player_block(
                 surface,
                 block,
@@ -2273,6 +2416,8 @@ class GameScreen(Screen):
                 linesize,
                 clock_text=clock_text,
                 clock_color=clock_color,
+                wins_text=wins_text,
+                wins_line_index=wins_line_index,
             )
             if player is accent_player:
                 pygame.draw.rect(
