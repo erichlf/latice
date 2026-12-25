@@ -147,7 +147,7 @@ class OutcomeProtocol(Protocol):
 
 
 class ClockProtocol(Protocol):
-    remaining_seconds: float | tuple[float, float]
+    remaining_seconds: float | Sequence[float]
     active_player_index: int | None
     active_player: PlayerProtocol | None
     is_running: bool
@@ -164,6 +164,7 @@ class GameProtocol(Protocol):
     is_next_move_free: bool
     free_moves_remaining: int
     wind_buyback_cost: int
+    # Payloads may omit clock/update_clock at runtime (untimed games).
     clock: ClockProtocol | None
 
     def place_tile(
@@ -195,6 +196,7 @@ class GameProtocol(Protocol):
 
     def can_buy_back_wind(self) -> bool: ...
 
+    # Optional at runtime: payloads may omit update_clock when untimed.
     def update_clock(self) -> bool: ...
 
 
