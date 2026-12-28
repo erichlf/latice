@@ -44,7 +44,7 @@ from latice.ui.screens import (
     SetupSnapshot,
     SetupTimer,
 )
-from latice.ui.theme import Theme
+from latice.ui.theme import AbyssalTheme, Theme
 
 
 @pytest.fixture(autouse=True)
@@ -334,6 +334,86 @@ def test_theme_init_creates_no_font(monkeypatch):
     Theme()
 
     assert calls == []
+
+
+def test_abyssal_theme_values():
+    theme = AbyssalTheme()
+
+    assert theme.decorated is True
+    assert theme.background == (2, 11, 21)
+    assert theme.text == (233, 252, 255)
+    assert theme.accent == (71, 240, 211)
+    assert isinstance(theme, Theme)
+
+
+def test_app_uses_abyssal_theme():
+    app = App()
+
+    assert isinstance(app.theme, AbyssalTheme)
+
+
+def test_abyssal_theme_paints_gradient_background():
+    theme = AbyssalTheme()
+    surface = pygame.Surface((320, 240))
+
+    theme.paint_background(surface, (320, 240))
+
+    samples = {
+        surface.get_at((0, 0))[:3],
+        surface.get_at((160, 120))[:3],
+        surface.get_at((319, 239))[:3],
+    }
+    assert theme.background in samples
+    assert len(samples) > 1
+
+
+def test_abyssal_theme_weighted_fonts_are_cached():
+    pygame.font.init()
+    theme = AbyssalTheme()
+
+    regular = theme.get_font(24)
+    bold = theme.bold_font(24)
+    black = theme.black_font(40)
+
+    assert theme.get_font(24) is regular
+    assert theme.bold_font(24) is bold
+    assert theme.black_font(40) is black
+    assert len({id(regular), id(bold), id(black)}) == 3
+
+
+@pytest.mark.parametrize("player_count", [2, 3, 4])
+def test_abyssal_setup_layout_keeps_labels_clear_of_fields(player_count):
+    layout = compute_layout((1200, 800))
+    screen = SetupScreen(AbyssalTheme(), object(), lambda _id: None)
+    screen.player_count = player_count
+
+    screen._set_rects(layout)
+
+    metrics = screen._themed_metrics
+    for item in metrics["name_layout"]:
+        rect = item["rect"]
+        label_bottom = item["label_y"] + 16
+        assert label_bottom <= rect.top
+    for previous, current in zip(
+        screen._name_rects, screen._name_rects[1:], strict=False
+    ):
+        assert previous.bottom < current.top
+    assert screen._starting_rect.top > screen._name_rects[-1].bottom
+    assert screen._radio_rects[-1].bottom < metrics["tip_rect"].top
+    assert metrics["card"].contains(screen._start_rect)
+
+
+@pytest.mark.parametrize("player_count", [2, 4])
+def test_abyssal_setup_draws_without_error(player_count):
+    pygame.font.init()
+    layout = compute_layout((1200, 800))
+    screen = SetupScreen(AbyssalTheme(), object(), lambda _id: None)
+    screen.player_count = player_count
+    surface = pygame.Surface(layout.window_size)
+
+    screen.draw(surface, layout)
+
+    assert surface.get_at((600, 400))[:3] != AbyssalTheme.background
 
 
 def test_base_screen_defaults_are_noops():

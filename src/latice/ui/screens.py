@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Protocol
 import pygame
 
 from latice.assets import AssetLoader
+from latice.ui import ocean
 from latice.ui.layout import BOARD_DIMENSION, GAP, Layout, compute_layout
 from latice.ui.manager import ScreenId
 from latice.ui.theme import Theme
@@ -466,6 +467,116 @@ class Screen:
         )
         surface.set_clip(previous)
 
+    def _draw_theme_header(
+        self,
+        surface: pygame.Surface,
+        layout: Layout,
+        context: str,
+        detail: str,
+        pill_text: str,
+    ) -> None:
+        theme = self.theme
+        title_rect = layout.title_rect
+        logo = pygame.Rect(title_rect.x, title_rect.centery - 20, 40, 40)
+        ocean.draw_wave_logo(
+            surface,
+            logo,
+            fill=theme.logo_fill,  # type: ignore[attr-defined]
+            border=theme.logo_border,  # type: ignore[attr-defined]
+            icon_color=theme.accent,
+        )
+        title_font = theme.black_font(38)  # type: ignore[attr-defined]
+        title = title_font.render("Latice", True, theme.text)
+        title_x = logo.right + 12
+        surface.blit(
+            title,
+            (title_x, title_rect.centery - title.get_height() // 2),
+        )
+
+        pill_font = theme.bold_font(14)  # type: ignore[attr-defined]
+        pill_label = self._fit_text(
+            pill_font, pill_text, max(40, title_rect.width // 2 - 48)
+        )
+        pill_width = min(
+            title_rect.width // 2,
+            max(96, pill_font.size(pill_label)[0] + 48),
+        )
+        pill = pygame.Rect(
+            title_rect.right - pill_width,
+            title_rect.centery - 18,
+            pill_width,
+            36,
+        )
+        ocean.draw_round_rect(
+            surface,
+            pill,
+            radius=10,
+            fill=theme.pill_fill,  # type: ignore[attr-defined]
+            border=theme.pill_border,  # type: ignore[attr-defined]
+            border_width=1,
+        )
+        dot = (pill.x + 17, pill.centery)
+        pygame.draw.circle(surface, theme.accent, dot, 4)
+        ring = pygame.Surface((18, 18), pygame.SRCALPHA)
+        pygame.draw.circle(ring, (*theme.accent, 42), (9, 9), 8)
+        surface.blit(ring, (dot[0] - 9, dot[1] - 9))
+        rendered_pill = pill_font.render(pill_label, True, theme.text)
+        surface.blit(
+            rendered_pill,
+            (
+                pill.x + 28,
+                pill.centery - rendered_pill.get_height() // 2,
+            ),
+        )
+
+        cursor = title_x + title.get_width() + 14
+        limit = pill.x - 16
+        if cursor + 1 >= limit:
+            return
+        pygame.draw.line(
+            surface,
+            (34, 78, 91),
+            (cursor, title_rect.centery - 12),
+            (cursor, title_rect.centery + 12),
+            1,
+        )
+        cursor += 14
+        context_font = theme.bold_font(17)  # type: ignore[attr-defined]
+        context_text = self._fit_text(
+            context_font, context, max(0, limit - cursor)
+        )
+        if not context_text:
+            return
+        rendered_context = context_font.render(
+            context_text, True, theme.text
+        )
+        surface.blit(
+            rendered_context,
+            (
+                cursor,
+                title_rect.centery - rendered_context.get_height() // 2,
+            ),
+        )
+        cursor += rendered_context.get_width() + 12
+        if not detail or cursor + 40 >= limit:
+            return
+        detail_font = theme.get_font(14)
+        detail_text = self._fit_text(
+            detail_font, f"·  {detail}", max(0, limit - cursor)
+        )
+        if detail_text:
+            rendered_detail = detail_font.render(
+                detail_text, True, theme.muted  # type: ignore[attr-defined]
+            )
+            surface.blit(
+                rendered_detail,
+                (
+                    cursor,
+                    title_rect.centery
+                    - rendered_detail.get_height() // 2,
+                ),
+            )
+
 
 class SetupScreen(Screen):
     _title = "Setup"
@@ -535,6 +646,9 @@ class SetupScreen(Screen):
         self._set_rects(self._layout)
 
     def _set_rects(self, layout: Layout) -> None:
+        if self.theme.decorated:
+            self._set_rects_themed(layout)
+            return
         self._layout = layout
         content = layout.content_rect
         title = layout.title_rect
@@ -609,6 +723,205 @@ class SetupScreen(Screen):
             form.width,
             HINT_HEIGHT,
         )
+
+    def _set_rects_themed(self, layout: Layout) -> None:
+        self._layout = layout
+        content = layout.content_rect
+        card_top = layout.title_rect.bottom + 18
+        card_bottom = content.bottom - 16
+        side = max(24, min(84, content.width // 14))
+        card = pygame.Rect(
+            content.x + side,
+            card_top,
+            content.width - 2 * side,
+            card_bottom - card_top,
+        )
+        compact = card.height < 560 or card.width < 760
+        metrics: dict[str, object] = {"card": card, "compact": compact}
+        if compact:
+            pad_x, pad_top, pad_bottom = 18, 14, 12
+            col_gap, footer_h = 18, 38
+            count_top_offset, count_h, count_gap = 34, 30, 6
+            name_label_gap, input_h, input_gap = 12, 30, 7
+            start_label_gap, start_card_h, start_gap = 10, 30, 6
+            head_h, heading_gap, row_h, row_gap = 17, 4, 27, 5
+            group_gap, option_gap_x = 9, 7
+            error_h, hint_h, tip_h = 16, 28, 38
+            start_w, start_h = 150, 34
+        else:
+            pad_x, pad_top, pad_bottom = 28, 22, 18
+            col_gap, footer_h = 28, 44
+            count_top_offset, count_h, count_gap = 38, 40, 8
+            name_label_gap, input_h, input_gap = 16, 38, 10
+            start_label_gap, start_card_h, start_gap = 14, 36, 8
+            head_h, heading_gap, row_h, row_gap = 20, 6, 33, 7
+            group_gap, option_gap_x = 12, 9
+            error_h, hint_h, tip_h = 18, 34, 50
+            start_w, start_h = 184, 42
+
+        metrics.update(
+            pad_x=pad_x,
+            pad_top=pad_top,
+            pad_bottom=pad_bottom,
+            footer_h=footer_h,
+            hint_h=hint_h,
+            tip_h=tip_h,
+            head_h=head_h,
+            heading_gap=heading_gap,
+            row_h=row_h,
+            row_gap=row_gap,
+            count_h=count_h,
+            count_gap=count_gap,
+            input_h=input_h,
+            start_card_h=start_card_h,
+        )
+
+        footer_top = card.bottom - pad_bottom - footer_h
+        self._footer_line_y = footer_top
+        error_rect = pygame.Rect(
+            card.x + pad_x,
+            footer_top - 6 - error_h,
+            card.width - 2 * pad_x,
+            error_h,
+        )
+        content_bottom = error_rect.top - 6
+        hint_rect = pygame.Rect(
+            card.right - pad_x,
+            content_bottom - hint_h,
+            0,
+            hint_h,
+        )
+
+        lx = card.x + pad_x
+        inner_width = card.width - 2 * pad_x
+        left_width = int((inner_width - col_gap) * 0.33)
+        rx = lx + left_width + col_gap
+        right_width = card.right - pad_x - rx
+        hint_rect.x = rx
+        hint_rect.width = right_width
+        body_top = card.y + pad_top
+        body_bottom = content_bottom
+
+        left_compact = compact or self.player_count >= 4
+        if left_compact:
+            l_count_top_offset, l_count_h, l_count_gap = 34, 30, 6
+            l_name_gap, l_input_h, l_input_gap = 6, 30, 8
+            l_start_gap, l_start_card_h, l_start_gap_y = 4, 30, 6
+        else:
+            l_count_top_offset, l_count_h, l_count_gap = (
+                count_top_offset,
+                count_h,
+                count_gap,
+            )
+            l_name_gap, l_input_h, l_input_gap = (
+                name_label_gap,
+                input_h,
+                input_gap,
+            )
+            l_start_gap, l_start_card_h, l_start_gap_y = (
+                start_label_gap,
+                start_card_h,
+                start_gap,
+            )
+        label_height = 16
+        label_field_gap = 4
+        count_width = (left_width - 2 * l_count_gap) // 3
+        count_top = body_top + l_count_top_offset
+        self._count_button_rects = [
+            pygame.Rect(
+                lx + index * (count_width + l_count_gap),
+                count_top,
+                count_width,
+                l_count_h,
+            )
+            for index in range(3)
+        ]
+        self._count_rect = self._count_button_rects[0].union(
+            self._count_button_rects[-1]
+        )
+        metrics.update(count_h=l_count_h)
+
+        name_y = count_top + l_count_h + l_name_gap
+        name_layout: list[dict[str, object]] = []
+        self._name_rects = []
+        for _ in range(self.player_count):
+            label_y = name_y
+            input_y = label_y + label_height + label_field_gap
+            rect = pygame.Rect(lx, input_y, left_width, l_input_h)
+            name_layout.append({"label_y": label_y, "rect": rect})
+            self._name_rects.append(rect)
+            name_y = rect.bottom + l_input_gap
+
+        start_label_y = name_y + l_start_gap
+        start_y = start_label_y + label_height + label_field_gap
+        self._radio_rects = [
+            pygame.Rect(
+                lx,
+                start_y + index * (l_start_card_h + l_start_gap_y),
+                left_width,
+                l_start_card_h,
+            )
+            for index in range(self.player_count)
+        ]
+        self._starting_rect = (
+            self._radio_rects[0].union(self._radio_rects[-1])
+            if self._radio_rects
+            else pygame.Rect(lx, start_y, left_width, 0)
+        )
+        metrics.update(
+            lx=lx,
+            rx=rx,
+            left_width=left_width,
+            right_width=right_width,
+            body_top=body_top,
+            count_top=count_top,
+            name_layout=name_layout,
+            start_label_y=start_label_y,
+            tip_rect=pygame.Rect(
+                lx, body_bottom - tip_h, left_width, tip_h
+            ),
+            hint_rect=hint_rect,
+        )
+
+        mode_y = body_top
+        for group in _MODE_GROUPS:
+            heading_rect = pygame.Rect(rx, mode_y, right_width, head_h)
+            options_top = heading_rect.bottom + heading_gap
+            option_width = (right_width - option_gap_x) // 2
+            rects = []
+            for index in range(len(group.options)):
+                row, column = divmod(index, 2)
+                rects.append(
+                    pygame.Rect(
+                        rx + column * (option_width + option_gap_x),
+                        options_top + row * (row_h + row_gap),
+                        option_width,
+                        row_h,
+                    )
+                )
+            group_rect = heading_rect.copy()
+            for rect in rects:
+                group_rect.union_ip(rect)
+            setattr(self, f"_{group.control}_heading_rect", heading_rect)
+            setattr(self, f"_{group.control}_rects", rects)
+            setattr(self, f"_{group.control}_group_rect", group_rect)
+            mode_y = rects[-1].bottom + group_gap
+
+        start_rect = pygame.Rect(
+            card.right - pad_x - start_w,
+            footer_top + (footer_h - start_h) // 2,
+            start_w,
+            start_h,
+        )
+        self._start_rect = start_rect
+        self._error_rect = error_rect
+        self._hint_rect = hint_rect
+        metrics.update(
+            footer_top=footer_top,
+            option_gap_x=option_gap_x,
+            start_rect=start_rect,
+        )
+        self._themed_metrics = metrics
 
     @staticmethod
     def _mode_group_rects(
@@ -904,6 +1217,9 @@ class SetupScreen(Screen):
             pygame.draw.rect(surface, accent, group_rect, width=2)
 
     def draw(self, surface: pygame.Surface, layout: Layout) -> None:
+        if self.theme.decorated:
+            self._draw_themed(surface, layout)
+            return
         self._set_rects(layout)
         surface.fill(self.theme.background)
         title = self.theme.get_font(48).render(self._title, True, self.theme.text)
@@ -993,6 +1309,446 @@ class SetupScreen(Screen):
         )
         if self.focused_control == "start":
             pygame.draw.rect(surface, accent, self._start_rect, width=2)
+
+    def _draw_themed(self, surface: pygame.Surface, layout: Layout) -> None:
+        theme = self.theme
+        self._set_rects_themed(layout)
+        m = self._themed_metrics
+        compact = bool(m["compact"])
+        theme.paint_background(surface, layout.window_size)
+        self._draw_theme_header(
+            surface, layout, "Setup", "", "Local play  ·  2–4 players"
+        )
+        card: pygame.Rect = m["card"]  # type: ignore[assignment]
+        ocean.draw_panel(
+            surface,
+            card,
+            radius=theme.panel_radius,  # type: ignore[attr-defined]
+            fill=theme.panel_fill,  # type: ignore[attr-defined]
+            border=theme.panel_border,  # type: ignore[attr-defined]
+            accent_top=theme.panel_accent,  # type: ignore[attr-defined]
+            accent_margin=30,
+            shadow_alpha=125,
+            shadow_grow=10,
+            shadow_offset=14,
+        )
+        accent = theme.accent
+        muted = theme.muted  # type: ignore[attr-defined]
+        text = theme.text
+        lx = int(m["lx"])  # type: ignore[arg-type]
+        left_width = int(m["left_width"])  # type: ignore[arg-type]
+        body_top = int(m["body_top"])  # type: ignore[arg-type]
+
+        kicker_font = theme.black_font(11)  # type: ignore[attr-defined]
+        self._blit_text(
+            surface,
+            kicker_font,
+            "PLAYERS",
+            accent,
+            pygame.Rect(lx, body_top, left_width, 14),
+        )
+        count_top = int(m["count_top"])  # type: ignore[arg-type]
+        small_font = theme.bold_font(13)  # type: ignore[attr-defined]
+        self._blit_text(
+            surface,
+            small_font,
+            "How many players?",
+            muted,
+            pygame.Rect(lx, count_top - 18, left_width, 16),
+        )
+        count_font = theme.bold_font(17 if not compact else 15)  # type: ignore[attr-defined]
+        for index, rect in enumerate(self._count_button_rects):
+            count = 2 + index
+            active = count == self.player_count
+            ocean.draw_round_rect(
+                surface,
+                rect,
+                radius=10,
+                fill=theme.option_selected_fill  # type: ignore[attr-defined]
+                if active
+                else theme.segment_fill,  # type: ignore[attr-defined]
+                border=accent
+                if active
+                else theme.segment_border,  # type: ignore[attr-defined]
+                border_width=2 if active else 1,
+            )
+            label = count_font.render(
+                str(count), True, accent if active else muted
+            )
+            surface.blit(label, label.get_rect(center=rect.center))
+        if self.focused_control == "count":
+            ocean.draw_round_rect(
+                surface,
+                self._count_rect.inflate(6, 6),
+                radius=12,
+                fill=(0, 0, 0, 0),
+                border=accent,
+                border_width=2,
+            )
+
+        name_font = theme.bold_font(15 if not compact else 14)  # type: ignore[attr-defined]
+        name_label_font = theme.bold_font(12)  # type: ignore[attr-defined]
+        for index, item in enumerate(m["name_layout"]):  # type: ignore[union-attr]
+            slot = index + 1
+            rect = item["rect"]
+            self._blit_text(
+                surface,
+                name_label_font,
+                f"Player {slot}",
+                muted,
+                pygame.Rect(rect.x, int(item["label_y"]), rect.width, 16),
+            )
+            focused = self.focused_control == f"name_{slot}"
+            ocean.draw_round_rect(
+                surface,
+                rect,
+                radius=10,
+                fill=theme.input_fill,  # type: ignore[attr-defined]
+                border=accent if focused else theme.input_border,  # type: ignore[attr-defined]
+                border_width=2 if focused else 1,
+            )
+            radius = 11 if compact or self.player_count >= 4 else 12
+            ocean.draw_avatar(
+                surface,
+                (rect.x + radius + 8, rect.centery),
+                radius,
+                slot,
+                theme.bold_font(11),  # type: ignore[attr-defined]
+                fill=accent if index == 0 else theme.soft_fill,  # type: ignore[attr-defined]
+                border=None if index == 0 else theme.soft_border,  # type: ignore[attr-defined]
+                text_color=theme.accent_text  # type: ignore[attr-defined]
+                if index == 0
+                else muted,
+            )
+            name = self._get_name(slot)
+            self._blit_text(
+                surface,
+                name_font,
+                name,
+                text,
+                pygame.Rect(
+                    rect.x + radius * 2 + 16,
+                    rect.y,
+                    rect.width - radius * 2 - 22,
+                    rect.height,
+                ),
+            )
+
+        self._blit_text(
+            surface,
+            small_font,
+            "Who starts?",
+            muted,
+            pygame.Rect(
+                lx, int(m["start_label_y"]), left_width, 16  # type: ignore[arg-type]
+            ),
+        )
+        start_font = theme.bold_font(14 if not compact else 13)  # type: ignore[attr-defined]
+        for index, rect in enumerate(self._radio_rects):
+            selected = index == self.starting_player_index
+            ocean.draw_round_rect(
+                surface,
+                rect,
+                radius=10,
+                fill=theme.option_selected_fill  # type: ignore[attr-defined]
+                if selected
+                else theme.option_fill,  # type: ignore[attr-defined]
+                border=accent if selected else theme.option_border,  # type: ignore[attr-defined]
+                border_width=2 if selected else 1,
+            )
+            center = (rect.x + 18, rect.centery)
+            pygame.draw.circle(surface, accent if selected else muted, center, 6, width=0 if selected else 2)
+            if selected:
+                pygame.draw.circle(surface, theme.background, center, 2)
+            radius = 10 if compact or self.player_count >= 4 else 11
+            ocean.draw_avatar(
+                surface,
+                (rect.x + 42, rect.centery),
+                radius,
+                index + 1,
+                theme.bold_font(10),  # type: ignore[attr-defined]
+                fill=accent if index == 0 else theme.soft_fill,  # type: ignore[attr-defined]
+                border=None if index == 0 else theme.soft_border,  # type: ignore[attr-defined]
+                text_color=theme.accent_text  # type: ignore[attr-defined]
+                if index == 0
+                else muted,
+            )
+            name = self._get_name(index + 1).strip() or f"Player {index + 1}"
+            self._blit_text(
+                surface,
+                start_font,
+                name,
+                text if selected else muted,
+                pygame.Rect(
+                    rect.x + 58,
+                    rect.y,
+                    rect.width - 64,
+                    rect.height,
+                ),
+            )
+        if self.focused_control == "starting":
+            ocean.draw_round_rect(
+                surface,
+                self._starting_rect.inflate(6, 6),
+                radius=12,
+                fill=(0, 0, 0, 0),
+                border=accent,
+                border_width=2,
+            )
+
+        tip: pygame.Rect = m["tip_rect"]  # type: ignore[assignment]
+        ocean.draw_round_rect(
+            surface,
+            tip,
+            radius=10,
+            fill=theme.hint_fill,  # type: ignore[attr-defined]
+            border=theme.hint_border,  # type: ignore[attr-defined]
+            border_width=1,
+        )
+        tip_icon = pygame.Rect(0, 0, 28, 28)
+        tip_icon.center = (tip.x + 26, tip.centery)
+        ocean.draw_round_rect(
+            surface,
+            tip_icon,
+            radius=9,
+            fill=theme.active_fill,  # type: ignore[attr-defined]
+            border=theme.hint_border,  # type: ignore[attr-defined]
+            border_width=1,
+        )
+        plus_font = theme.black_font(18)  # type: ignore[attr-defined]
+        plus = plus_font.render("+", True, accent)
+        surface.blit(plus, plus.get_rect(center=tip_icon.center))
+        tip_font = theme.bold_font(12)  # type: ignore[attr-defined]
+        tip_body_font = theme.get_font(12)
+        text_x = tip_icon.right + 10
+        text_width = max(0, tip.right - text_x - 10)
+        self._blit_text(
+            surface,
+            tip_font,
+            "Quick tip",
+            text,
+            pygame.Rect(text_x, tip.y + 6, text_width, 16),
+        )
+        self._blit_text(
+            surface,
+            tip_body_font,
+            "Match a neighbor by color or shape.",
+            muted,
+            pygame.Rect(text_x, tip.y + 21, text_width, 16),
+        )
+
+        group_titles = {
+            "board": ("Board setup", "STARTING LAYOUT"),
+            "timed": ("Timed mode", "CLOCK"),
+            "match": ("Match type", "SERIES LENGTH"),
+        }
+        group_font = theme.bold_font(18 if not compact else 16)  # type: ignore[attr-defined]
+        sub_font = theme.black_font(10)  # type: ignore[attr-defined]
+        option_font = theme.bold_font(14 if not compact else 13)  # type: ignore[attr-defined]
+        radio_font_height = option_font.get_height()
+        for group in _MODE_GROUPS:
+            heading_rect: pygame.Rect = getattr(
+                self, f"_{group.control}_heading_rect"
+            )
+            title, subtitle = group_titles[group.control]
+            self._blit_text(surface, group_font, title, text, heading_rect)
+            sub_width = sub_font.size(subtitle)[0]
+            if heading_rect.width - sub_width - 16 > 120:
+                rendered_sub = sub_font.render(subtitle, True, muted)
+                surface.blit(
+                    rendered_sub,
+                    (
+                        heading_rect.right - sub_width,
+                        heading_rect.centery
+                        - rendered_sub.get_height() // 2,
+                    ),
+                )
+            selected = getattr(self, group.attribute)
+            rects: list[pygame.Rect] = getattr(
+                self, f"_{group.control}_rects"
+            )
+            for option, rect in zip(group.options, rects):
+                is_selected = option is selected
+                ocean.draw_round_rect(
+                    surface,
+                    rect,
+                    radius=8,
+                    fill=theme.option_selected_fill  # type: ignore[attr-defined]
+                    if is_selected
+                    else theme.option_fill,  # type: ignore[attr-defined]
+                    border=accent
+                    if is_selected
+                    else theme.option_border,  # type: ignore[attr-defined]
+                    border_width=2 if is_selected else 1,
+                )
+                marker = (rect.x + 14, rect.centery)
+                if is_selected:
+                    pygame.draw.circle(surface, accent, marker, 6)
+                    pygame.draw.circle(
+                        surface, theme.accent_text, marker, 2  # type: ignore[attr-defined]
+                    )
+                else:
+                    pygame.draw.circle(surface, muted, marker, 6, width=1)
+                self._blit_text(
+                    surface,
+                    option_font,
+                    group.labels[option],
+                    accent if is_selected else theme.option_text,  # type: ignore[attr-defined]
+                    pygame.Rect(
+                        rect.x + 25,
+                        rect.y + (rect.height - radio_font_height) // 2 - 1,
+                        rect.width - 30,
+                        radio_font_height + 2,
+                    ),
+                )
+            if self.focused_control == group.control:
+                group_rect: pygame.Rect = getattr(
+                    self, f"_{group.control}_group_rect"
+                )
+                ocean.draw_round_rect(
+                    surface,
+                    group_rect.inflate(6, 6),
+                    radius=12,
+                    fill=(0, 0, 0, 0),
+                    border=accent,
+                    border_width=2,
+                )
+
+        hint_rect: pygame.Rect = m["hint_rect"]  # type: ignore[assignment]
+        ocean.draw_round_rect(
+            surface,
+            hint_rect,
+            radius=10,
+            fill=theme.hint_fill,  # type: ignore[attr-defined]
+            border=theme.hint_border,  # type: ignore[attr-defined]
+            border_width=1,
+        )
+        mark = pygame.Rect(0, 0, 19, 19)
+        mark.center = (hint_rect.x + 20, hint_rect.centery)
+        ocean.draw_round_rect(
+            surface,
+            mark,
+            radius=9,
+            fill=theme.active_fill,  # type: ignore[attr-defined]
+            border=theme.hint_border,  # type: ignore[attr-defined]
+            border_width=1,
+        )
+        hint_mark_font = theme.bold_font(12)  # type: ignore[attr-defined]
+        rendered_mark = hint_mark_font.render("i", True, accent)
+        surface.blit(rendered_mark, rendered_mark.get_rect(center=mark.center))
+        hint_font = theme.get_font(12 if not compact else 11)
+        self._blit_text(
+            surface,
+            hint_font,
+            self.hint_message,
+            muted,
+            pygame.Rect(
+                mark.right + 10,
+                hint_rect.y,
+                hint_rect.right - mark.right - 20,
+                hint_rect.height,
+            ),
+        )
+
+        if self.error_message:
+            ocean.draw_round_rect(
+                surface,
+                self._error_rect,
+                radius=8,
+                fill=(72, 24, 28, 180),
+                border=(255, 143, 130, 80),
+                border_width=1,
+            )
+            self._blit_text(
+                surface,
+                theme.bold_font(13),  # type: ignore[attr-defined]
+                self.error_message,
+                theme.error,  # type: ignore[attr-defined]
+                self._error_rect,
+            )
+
+        pad_x = int(m["pad_x"])  # type: ignore[arg-type]
+        footer_top = int(m["footer_top"])  # type: ignore[arg-type]
+        pygame.draw.line(
+            surface,
+            (18, 54, 70),
+            (card.x + pad_x, footer_top),
+            (card.right - pad_x, footer_top),
+            1,
+        )
+        self._draw_setup_keyboard_hint(
+            surface,
+            pygame.Rect(
+                lx,
+                footer_top,
+                max(0, self._start_rect.x - lx - 16),
+                int(m["footer_h"]),  # type: ignore[arg-type]
+            ),
+            compact,
+        )
+        ocean.draw_button(
+            surface,
+            self._start_rect,
+            "Start Game",
+            theme.bold_font(16 if not compact else 14),  # type: ignore[attr-defined]
+            primary=True,
+            enabled=True,
+            radius=theme.button_radius,  # type: ignore[attr-defined]
+            arrow=True,
+        )
+        if self.focused_control == "start":
+            ocean.draw_round_rect(
+                surface,
+                self._start_rect.inflate(8, 8),
+                radius=theme.button_radius + 3,  # type: ignore[attr-defined]
+                fill=(0, 0, 0, 0),
+                border=accent,
+                border_width=2,
+            )
+
+    def _draw_setup_keyboard_hint(
+        self,
+        surface: pygame.Surface,
+        area: pygame.Rect,
+        compact: bool,
+    ) -> None:
+        theme = self.theme
+        font = theme.bold_font(11)  # type: ignore[attr-defined]
+        word_font = theme.get_font(12)
+        x = area.x
+        y = area.centery
+        items = (
+            ("Tab", "move"),
+            ("Enter", "select"),
+            ("Esc", "cancel"),
+        )
+        for key, action in items:
+            key_width = font.size(key)[0] + 16
+            if x + key_width + 6 + word_font.size(action)[0] > area.right:
+                break
+            key_rect = pygame.Rect(x, y - 11, key_width, 22)
+            ocean.draw_round_rect(
+                surface,
+                key_rect,
+                radius=6,
+                fill=theme.soft_fill,  # type: ignore[attr-defined]
+                border=theme.soft_border,  # type: ignore[attr-defined]
+                border_width=1,
+            )
+            rendered = font.render(key, True, theme.text)
+            surface.blit(rendered, rendered.get_rect(center=key_rect.center))
+            x = key_rect.right + 6
+            rendered_action = word_font.render(
+                action, True, theme.muted  # type: ignore[attr-defined]
+            )
+            surface.blit(
+                rendered_action,
+                (
+                    x,
+                    y - rendered_action.get_height() // 2,
+                ),
+            )
+            x += rendered_action.get_width() + 14
 
 
 class GameScreen(Screen):
@@ -2026,7 +2782,252 @@ class GameScreen(Screen):
             return
         self._clear_selection()
 
+    def _themed_mode_summary(self) -> str:
+        snapshot = self._setup_snapshot
+        if snapshot is None:
+            return "Local game"
+        config = getattr(snapshot, "config", None)
+        if config is None:
+            return "Local game"
+        try:
+            return (
+                f"{BOARD_LABELS[config.board]}  ·  "
+                f"{TIMER_LABELS[config.timed]}  ·  "
+                f"{MATCH_LABELS[config.match]}"
+            )
+        except (AttributeError, KeyError):
+            return "Local game"
+
+    def _draw_themed(self, surface: pygame.Surface, layout: Layout) -> None:
+        self.theme.paint_background(surface, layout.window_size)
+        self._draw_theme_header(
+            surface,
+            layout,
+            "Game",
+            self._themed_mode_summary(),
+            self._status_text() or "Latice",
+        )
+        self._draw_board(surface, layout)
+        self._draw_rack(surface, layout)
+        self._draw_panel(surface, layout)
+        self._draw_overlay(surface, layout)
+
+    def _draw_board_themed(
+        self, surface: pygame.Surface, layout: Layout
+    ) -> None:
+        theme = self.theme
+        board_rect = layout.board_rect
+        col_edges, row_edges = self._board_edges(board_rect)
+        game = self.game
+        wind_mode = game is not None and self.wind_index is not None
+        selected_tile = None if wind_mode else self._selected_tile()
+        legal_cells: set[tuple[int, int]] = set()
+        preview_tile: Tile | None = None
+        preview_cells: set[tuple[int, int]] = set()
+        if game is not None:
+            if wind_mode:
+                if self.wind_source is None:
+                    legal_cells = self._wind_candidate_sources()
+                else:
+                    destinations = self._wind_legal_destinations(
+                        self.wind_source
+                    )
+                    legal_cells = {self.wind_source} | destinations
+                    preview_tile = game.board.tile_at(self.wind_source)
+                    preview_cells = destinations
+            elif selected_tile is not None:
+                for row in range(BOARD_DIMENSION):
+                    for col in range(BOARD_DIMENSION):
+                        pos = (row, col)
+                        if (
+                            game.board.tile_at(pos) is None
+                            and game.board.can_place(selected_tile, pos)
+                        ):
+                            legal_cells.add(pos)
+        hover_cell = (
+            self._board_cell_at(self._hover_pos)
+            if self._hover_pos is not None
+            else None
+        )
+        shell = board_rect.inflate(20, 20)
+        ocean.draw_panel(
+            surface,
+            shell,
+            radius=theme.board_radius,  # type: ignore[attr-defined]
+            fill=theme.board_fill,  # type: ignore[attr-defined]
+            border=theme.board_border,  # type: ignore[attr-defined]
+            shadow_alpha=135,
+            shadow_grow=10,
+            shadow_offset=14,
+        )
+        icon_size = max(18, min(col_edges[1] - col_edges[0], row_edges[1] - row_edges[0]) - 22)
+        for row in range(BOARD_DIMENSION):
+            for col in range(BOARD_DIMENSION):
+                pos = (row, col)
+                cell = pygame.Rect(
+                    col_edges[col],
+                    row_edges[row],
+                    col_edges[col + 1] - col_edges[col],
+                    row_edges[row + 1] - row_edges[row],
+                )
+                if pos in legal_cells:
+                    fill = theme.cell_legal  # type: ignore[attr-defined]
+                elif (row + col) % 2:
+                    fill = theme.cell_alt  # type: ignore[attr-defined]
+                else:
+                    fill = theme.cell_fill  # type: ignore[attr-defined]
+                pygame.draw.rect(surface, fill, cell)
+
+                if game is None:
+                    tile = None
+                    sun = pos in LOCAL_SUN_SQUARES
+                    moon = pos == LOCAL_MOON_SQUARE
+                else:
+                    tile = game.board.tile_at(pos)
+                    sun = game.board.is_sun_square(pos)
+                    moon = game.board.is_moon_square(pos)
+                if tile is not None:
+                    scaled = self._scaled(self.assets.tile(tile), cell.size)
+                    surface.blit(scaled, cell.topleft)
+                elif sun:
+                    marker = ocean.sun_marker(
+                        icon_size,
+                        theme.sun_color,  # type: ignore[attr-defined]
+                    )
+                    surface.blit(marker, marker.get_rect(center=cell.center))
+                elif moon:
+                    marker = ocean.moon_marker(
+                        icon_size,
+                        theme.moon_color,  # type: ignore[attr-defined]
+                    )
+                    surface.blit(marker, marker.get_rect(center=cell.center))
+
+                if hover_cell == pos and pos in preview_cells:
+                    if preview_tile is not None:
+                        preview = self._scaled(
+                            self.assets.tile(preview_tile), cell.size
+                        ).copy()
+                        preview.set_alpha(205)
+                        surface.blit(preview, cell.topleft)
+                elif (
+                    selected_tile is not None
+                    and hover_cell == pos
+                    and pos in legal_cells
+                ):
+                    preview = self._scaled(
+                        self.assets.tile(selected_tile), cell.size
+                    )
+                    surface.blit(preview, cell.topleft)
+
+        for edge in col_edges[1:-1]:
+            pygame.draw.line(
+                surface,
+                theme.grid_line,  # type: ignore[attr-defined]
+                (edge, board_rect.top),
+                (edge, board_rect.bottom - 1),
+                1,
+            )
+        for edge in row_edges[1:-1]:
+            pygame.draw.line(
+                surface,
+                theme.grid_line,  # type: ignore[attr-defined]
+                (board_rect.left, edge),
+                (board_rect.right - 1, edge),
+                1,
+            )
+        pygame.draw.rect(surface, theme.grid_line, board_rect, width=1)  # type: ignore[attr-defined]
+        for row, col in legal_cells:
+            cell = pygame.Rect(
+                col_edges[col],
+                row_edges[row],
+                col_edges[col + 1] - col_edges[col],
+                row_edges[row + 1] - row_edges[row],
+            )
+            pygame.draw.rect(
+                surface,
+                theme.accent,
+                cell.inflate(-3, -3),
+                width=3,
+                border_radius=5,
+            )
+
+    def _draw_rack_themed(
+        self, surface: pygame.Surface, layout: Layout
+    ) -> None:
+        theme = self.theme
+        rack = (
+            list(self.game.current_player.rack)
+            if self.game is not None
+            else []
+        )
+        rack_rect = layout.rack_rect
+        shelf = rack_rect.inflate(18, 10)
+        ocean.draw_panel(
+            surface,
+            shelf,
+            radius=theme.rack_radius,  # type: ignore[attr-defined]
+            fill=theme.rack_fill,  # type: ignore[attr-defined]
+            border=theme.rack_border,  # type: ignore[attr-defined]
+            shadow_alpha=55,
+            shadow_grow=6,
+            shadow_offset=6,
+        )
+        slots = self._slot_rects(layout)
+        label_font = theme.black_font(10)  # type: ignore[attr-defined]
+        label = label_font.render("RACK", True, theme.muted)  # type: ignore[attr-defined]
+        if slots and shelf.x + 80 < slots[0].x:
+            surface.blit(
+                label,
+                (
+                    shelf.x + 15,
+                    shelf.centery - label.get_height() // 2,
+                ),
+            )
+        for index, slot in enumerate(slots):
+            selected = (
+                index == self.selected_index
+                or index in self.exchange_selection
+            )
+            inner = slot.inflate(-2, -2)
+            ocean.draw_round_rect(
+                surface,
+                inner,
+                radius=11,
+                fill=theme.slot_selected_fill  # type: ignore[attr-defined]
+                if selected
+                else theme.slot_fill,  # type: ignore[attr-defined]
+                border=theme.accent
+                if selected
+                else theme.slot_border,  # type: ignore[attr-defined]
+                border_width=2 if selected else 1,
+            )
+            if index < len(rack):
+                scaled = self._scaled(self.assets.tile(rack[index]), slot.size)
+                surface.blit(scaled, slot.topleft)
+            else:
+                cx, cy = slot.center
+                arm = max(5, slot.width // 8)
+                plus_color = (42, 86, 102)
+                pygame.draw.line(
+                    surface, plus_color, (cx - arm, cy), (cx + arm, cy), 1
+                )
+                pygame.draw.line(
+                    surface, plus_color, (cx, cy - arm), (cx, cy + arm), 1
+                )
+            if selected:
+                ocean.draw_round_rect(
+                    surface,
+                    slot.inflate(4, 4),
+                    radius=11,
+                    fill=(0, 0, 0, 0),
+                    border=theme.accent,
+                    border_width=4,
+                )
+
     def _draw_board(self, surface: pygame.Surface, layout: Layout) -> None:
+        if self.theme.decorated:
+            self._draw_board_themed(surface, layout)
+            return
         board_rect = layout.board_rect
         col_edges, row_edges = self._board_edges(board_rect)
         game = self.game
@@ -2110,6 +3111,9 @@ class GameScreen(Screen):
                     )
 
     def _draw_rack(self, surface: pygame.Surface, layout: Layout) -> None:
+        if self.theme.decorated:
+            self._draw_rack_themed(surface, layout)
+            return
         rack = (
             list(self.game.current_player.rack)
             if self.game is not None
@@ -2328,6 +3332,119 @@ class GameScreen(Screen):
             )
             self._blit_text(surface, font, text, self.theme.text, rect)
 
+    def _draw_status_card_themed(
+        self,
+        surface: pygame.Surface,
+        layout: Layout,
+        line_count: int,
+        linesize: int,
+    ) -> None:
+        game = self.game
+        if game is None or game.game_over:
+            return
+        theme = self.theme
+        panel = layout.panel_rect
+        inner_x = panel.x + theme.gap
+        inner_width = panel.width - 2 * theme.gap
+        stack_top = panel.bottom - BUTTON_STACK_HEIGHT
+        series = self._series
+        reserved_top = stack_top - theme.gap - line_count * linesize
+        card_bottom = stack_top - theme.gap
+        card_height = 64 if series is not None else 52
+        card = pygame.Rect(
+            inner_x,
+            max(reserved_top - 4, card_bottom - card_height),
+            inner_width,
+            card_height,
+        )
+        ocean.draw_round_rect(
+            surface,
+            card,
+            radius=12,
+            fill=theme.status_fill,  # type: ignore[attr-defined]
+            border=theme.status_border,  # type: ignore[attr-defined]
+            border_width=1,
+        )
+        title_y = card.y + 9
+        subtitle_y = title_y + 19
+        if series is not None:
+            series_font = theme.bold_font(10)  # type: ignore[attr-defined]
+            self._blit_text(
+                surface,
+                series_font,
+                f"Game {series.current_game_number}  ·  First to "
+                f"{series.wins_needed} wins",
+                theme.muted,  # type: ignore[attr-defined]
+                pygame.Rect(card.x + 32, card.y + 5, card.width - 42, 14),
+            )
+            title_y = card.y + 21
+            subtitle_y = title_y + 17
+        free = game.is_next_move_free
+        title_font = theme.bold_font(14)  # type: ignore[attr-defined]
+        title_text = "Next move: Free" if free else "Next move: Paid"
+        dot_center = (card.x + 18, title_y + 8)
+        if free:
+            halo = pygame.Surface((22, 22), pygame.SRCALPHA)
+            pygame.draw.circle(halo, (*theme.accent, 48), (11, 11), 10)
+            surface.blit(halo, (dot_center[0] - 11, dot_center[1] - 11))
+        pygame.draw.circle(
+            surface,
+            theme.accent if free else theme.muted,  # type: ignore[attr-defined]
+            dot_center,
+            4,
+        )
+        pill_width = 42
+        pill = pygame.Rect(
+            card.right - 12 - pill_width, title_y, pill_width, 20
+        )
+        ocean.draw_round_rect(
+            surface,
+            pill,
+            radius=10,
+            fill=theme.soft_fill,  # type: ignore[attr-defined]
+            border=theme.soft_border,  # type: ignore[attr-defined]
+            border_width=1,
+        )
+        pill_font = theme.bold_font(10)  # type: ignore[attr-defined]
+        pill_label = "FREE" if free else "PAID"
+        rendered_pill = pill_font.render(
+            pill_label,
+            True,
+            theme.accent if free else theme.muted,  # type: ignore[attr-defined]
+        )
+        surface.blit(
+            rendered_pill, rendered_pill.get_rect(center=pill.center)
+        )
+        title_width = max(
+            20, pill.x - (card.x + 32) - 8
+        )
+        self._blit_text(
+            surface,
+            title_font,
+            title_text,
+            theme.text,
+            pygame.Rect(card.x + 32, title_y, title_width, 18),
+        )
+        if game.free_moves_remaining > 0:
+            subtitle = (
+                f"Free moves remaining: {game.free_moves_remaining}"
+            )
+        else:
+            subtitle = "Place a tile or exchange"
+        subtitle_font = theme.get_font(12)
+        self._blit_text(
+            surface,
+            subtitle_font,
+            subtitle,
+            theme.muted,  # type: ignore[attr-defined]
+            pygame.Rect(
+                card.x + 32,
+                subtitle_y,
+                card.width - 44,
+                max(14, card.bottom - subtitle_y - 6),
+            ),
+        )
+
     def _draw_buttons(self, surface: pygame.Surface, layout: Layout) -> None:
         for control in self._panel_controls(layout):
             button = control.rect
@@ -2349,7 +3466,190 @@ class GameScreen(Screen):
                 label = font.render(text, True, color)
                 surface.blit(label, label.get_rect(center=button.center))
 
+    def _draw_panel_themed(
+        self, surface: pygame.Surface, layout: Layout
+    ) -> None:
+        theme = self.theme
+        panel = layout.panel_rect
+        ocean.draw_panel(
+            surface,
+            panel,
+            radius=theme.panel_radius,  # type: ignore[attr-defined]
+            fill=theme.panel_fill,  # type: ignore[attr-defined]
+            border=theme.panel_border,  # type: ignore[attr-defined]
+            accent_top=theme.panel_accent,  # type: ignore[attr-defined]
+            accent_margin=18,
+            shadow_alpha=125,
+            shadow_grow=8,
+            shadow_offset=12,
+        )
+        inner_x = panel.x + theme.gap
+        inner_width = panel.width - 2 * theme.gap
+        game = self.game
+        players = list(game.players) if game is not None else []
+        clock = getattr(game, "clock", None) if game is not None else None
+        series = self._series
+
+        kicker_font = theme.black_font(10)  # type: ignore[attr-defined]
+        self._blit_text(
+            surface,
+            kicker_font,
+            "TABLE",
+            theme.accent,
+            pygame.Rect(inner_x, panel.y + 12, inner_width, 14),
+        )
+        title_font = theme.black_font(22)  # type: ignore[attr-defined]
+        self._blit_text(
+            surface,
+            title_font,
+            "Players",
+            theme.text,
+            pygame.Rect(inner_x, panel.y + 23, inner_width, 28),
+        )
+        count_font = theme.bold_font(11)  # type: ignore[attr-defined]
+        count_label = f"{len(players)} players" if players else "No game"
+        count_width = count_font.size(count_label)[0] + 16
+        count_rect = pygame.Rect(
+            panel.right - theme.gap - count_width, panel.y + 20, count_width, 24
+        )
+        ocean.draw_round_rect(
+            surface,
+            count_rect,
+            radius=12,
+            fill=theme.soft_fill,  # type: ignore[attr-defined]
+            border=theme.soft_border,  # type: ignore[attr-defined]
+            border_width=1,
+        )
+        rendered_count = count_font.render(count_label, True, theme.muted)  # type: ignore[attr-defined]
+        surface.blit(
+            rendered_count,
+            rendered_count.get_rect(center=count_rect.center),
+        )
+
+        if series is not None:
+            line_count = (
+                SERIES_TIMED_PLAYER_BLOCK_LINES
+                if clock is not None
+                else SERIES_PLAYER_BLOCK_LINES
+            )
+            status_line_count = SERIES_STATUS_LINE_COUNT
+            wins = (
+                self._pending_wins()
+                if self._overlay_visible()
+                else series.wins
+            )
+        else:
+            line_count = (
+                TIMED_PLAYER_BLOCK_LINES
+                if clock is not None
+                else PLAYER_BLOCK_LINES
+            )
+            status_line_count = STATUS_LINE_COUNT
+            wins = None
+        header_extra = 54
+        font_size = PANEL_FONT_SIZES[-1]
+        for size in PANEL_FONT_SIZES:
+            linesize = theme.get_font(size).get_linesize()
+            area = (
+                panel.height
+                - BUTTON_STACK_HEIGHT
+                - status_line_count * linesize
+                - 2 * theme.gap
+                - header_extra
+            )
+            required = (
+                len(players) * (line_count * linesize)
+                + max(0, len(players) - 1) * theme.gap
+            )
+            if required <= area:
+                font_size = size
+                break
+        font = theme.get_font(font_size)
+        linesize = font.get_linesize()
+        block_height = line_count * linesize
+        if game is None:
+            accent_player = None
+        elif game.game_over:
+            accent_player = self._winner()
+        else:
+            accent_player = game.current_player
+        wins_line_index = (
+            SERIES_TIMED_WINS_LINE_INDEX
+            if clock is not None
+            else SERIES_WINS_LINE_INDEX
+        )
+        for index, player in enumerate(players):
+            block = pygame.Rect(
+                inner_x,
+                panel.y
+                + header_extra
+                + index * (block_height + theme.gap),
+                inner_width,
+                block_height,
+            )
+            active = player is accent_player
+            ocean.draw_round_rect(
+                surface,
+                block.inflate(0, 8),
+                radius=theme.card_radius,  # type: ignore[attr-defined]
+                fill=theme.active_fill  # type: ignore[attr-defined]
+                if active
+                else theme.card_fill,  # type: ignore[attr-defined]
+                border=theme.active_border  # type: ignore[attr-defined]
+                if active
+                else theme.card_border,  # type: ignore[attr-defined]
+                border_width=2 if active else 1,
+            )
+            clock_text = ""
+            clock_color = None
+            if clock is not None:
+                clock_text, is_active_clock = self._clock_line(clock, index)
+                if clock.is_running and is_active_clock:
+                    clock_color = theme.accent
+            wins_text = (
+                f"Wins: {wins[player.name]}" if wins is not None else ""
+            )
+            self._draw_player_block(
+                surface,
+                block,
+                player,
+                font,
+                linesize,
+                clock_text=clock_text,
+                clock_color=clock_color,
+                wins_text=wins_text,
+                wins_line_index=wins_line_index,
+            )
+        self._draw_status_card_themed(
+            surface, layout, status_line_count, linesize
+        )
+        for index, control in enumerate(self._panel_controls(layout)):
+            button = control.rect
+            max_width = button.width - 12
+            label_font = theme.bold_font(PANEL_FONT_SIZES[-1])  # type: ignore[attr-defined]
+            text = control.label
+            for size in PANEL_FONT_SIZES:
+                candidate = theme.get_font(size)
+                if candidate.size(text)[0] <= max_width:
+                    label_font = theme.bold_font(size)  # type: ignore[attr-defined]
+                    break
+            else:
+                text = self._fit_text(label_font, text, max_width)
+            ocean.draw_button(
+                surface,
+                button,
+                text,
+                label_font,
+                primary=index == 0,
+                enabled=control.enabled,
+                radius=theme.button_radius,  # type: ignore[attr-defined]
+                arrow=index == 0,
+            )
+
     def _draw_panel(self, surface: pygame.Surface, layout: Layout) -> None:
+        if self.theme.decorated:
+            self._draw_panel_themed(surface, layout)
+            return
         panel = layout.panel_rect
         pygame.draw.rect(surface, self.theme.text, panel, width=2)
         inner_x = panel.x + self.theme.gap
@@ -2431,6 +3731,9 @@ class GameScreen(Screen):
 
     def draw(self, surface: pygame.Surface, layout: Layout) -> None:
         self._layout = layout
+        if self.theme.decorated:
+            self._draw_themed(surface, layout)
+            return
         surface.fill(self.theme.background)
         title = self.theme.get_font(48).render(
             self._title, True, self.theme.text
@@ -2466,10 +3769,89 @@ class GameScreen(Screen):
         self._draw_panel(surface, layout)
         self._draw_overlay(surface, layout)
 
+    def _draw_overlay_themed(
+        self, surface: pygame.Surface, layout: Layout
+    ) -> None:
+        theme = self.theme
+        scrim = pygame.Surface(layout.window_size, pygame.SRCALPHA)
+        scrim.fill((0, 7, 14, 156))
+        surface.blit(scrim, (0, 0))
+        card = self._overlay_card_rect(layout)
+        ocean.draw_panel(
+            surface,
+            card,
+            radius=20,
+            fill=theme.panel_fill,  # type: ignore[attr-defined]
+            border=theme.panel_border,  # type: ignore[attr-defined]
+            accent_top=theme.panel_accent,  # type: ignore[attr-defined]
+            accent_margin=20,
+            shadow_alpha=150,
+            shadow_grow=12,
+            shadow_offset=16,
+        )
+        inner_x = card.x + OVERLAY_PADDING
+        inner_width = card.width - 2 * OVERLAY_PADDING
+        heading_font = theme.black_font(26)  # type: ignore[attr-defined]
+        self._blit_text(
+            surface,
+            heading_font,
+            self._overlay_heading(),
+            theme.text,
+            pygame.Rect(
+                inner_x,
+                card.y + OVERLAY_HEADING_TOP + 4,
+                inner_width,
+                OVERLAY_HEADING_HEIGHT,
+            ),
+        )
+        text_font = theme.get_font(16)
+        self._blit_text(
+            surface,
+            text_font,
+            self._overlay_reason(),
+            theme.muted,  # type: ignore[attr-defined]
+            pygame.Rect(
+                inner_x,
+                card.y + OVERLAY_REASON_TOP + 6,
+                inner_width,
+                OVERLAY_REASON_HEIGHT,
+            ),
+        )
+        for index, line in enumerate(self._overlay_count_lines()):
+            self._blit_text(
+                surface,
+                text_font,
+                line,
+                theme.text,
+                pygame.Rect(
+                    inner_x,
+                    card.y + OVERLAY_COUNT_TOP + 9 + index * 22,
+                    inner_width,
+                    22,
+                ),
+            )
+        button_font = theme.bold_font(14)  # type: ignore[attr-defined]
+        for index, button in enumerate(self._overlay_buttons(layout)):
+            label = self._fit_text(
+                button_font, button.label, button.rect.width - 12
+            )
+            ocean.draw_button(
+                surface,
+                button.rect,
+                label,
+                button_font,
+                primary=index == 0,
+                enabled=button.enabled,
+                radius=theme.button_radius,  # type: ignore[attr-defined]
+            )
+
     def _draw_overlay(
         self, surface: pygame.Surface, layout: Layout
     ) -> None:
         if not self._overlay_visible():
+            return
+        if self.theme.decorated:
+            self._draw_overlay_themed(surface, layout)
             return
         scrim = pygame.Surface(layout.window_size, pygame.SRCALPHA)
         scrim.fill(OVERLAY_SCRIM_RGBA)
@@ -2542,6 +3924,30 @@ class ResultScreen(Screen):
             self.switch_to(ScreenId.SETUP)
 
     def draw(self, surface: pygame.Surface, layout: Layout) -> None:
+        if self.theme.decorated:
+            self.theme.paint_background(surface, layout.window_size)
+            self._draw_theme_header(
+                surface, layout, "Result", "", "Local play"
+            )
+            card = pygame.Rect(0, 0, 420, 170)
+            card.center = layout.content_rect.center
+            ocean.draw_panel(
+                surface,
+                card,
+                radius=self.theme.panel_radius,  # type: ignore[attr-defined]
+                fill=self.theme.panel_fill,  # type: ignore[attr-defined]
+                border=self.theme.panel_border,  # type: ignore[attr-defined]
+                accent_top=self.theme.panel_accent,  # type: ignore[attr-defined]
+                accent_margin=24,
+                shadow_alpha=125,
+                shadow_grow=10,
+                shadow_offset=14,
+            )
+            text = self.theme.black_font(40).render(  # type: ignore[attr-defined]
+                self._title, True, self.theme.text
+            )
+            surface.blit(text, text.get_rect(center=card.center))
+            return
         surface.fill(self.theme.background)
         text = self.theme.get_font(48).render(self._title, True, self.theme.text)
         surface.blit(text, text.get_rect(center=layout.title_rect.center))

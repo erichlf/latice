@@ -13,7 +13,7 @@ from latice.ui.screens import (
     SetupScreen,
     Starter,
 )
-from latice.ui.theme import Theme
+from latice.ui.theme import AbyssalTheme
 
 WINDOW_SIZE = (1200, 800)
 MIN_WINDOW_SIZE = (800, 600)
@@ -62,7 +62,7 @@ class App:
         self.assets = AssetLoader()
         pygame.display.set_icon(self.assets.app_icon())
 
-        self.theme = Theme()
+        self.theme = AbyssalTheme()
         self.layout = compute_layout(WINDOW_SIZE)
         self.manager = ScreenManager()
         self.running = True
