@@ -441,7 +441,7 @@ def test_hard_wind_heavy_decision_bounds_deepcopy_work(monkeypatch):
     board = Board()
     red_turtle = Tile(Color.RED, Shape.TURTLE)
     for row in range(1, 6):
-        for col in range(0, 8):
+        for col in range(8):
             board.seed((row, col), red_turtle)
     unplaceable = [
         Tile(Color.GREEN, Shape.FEATHER),

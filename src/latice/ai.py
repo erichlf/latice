@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from typing import TYPE_CHECKING
 
-from latice.board import BOARD_SIZE, Board
+from latice.board import BOARD_SIZE
 from latice.scoring import NEIGHBOR_OFFSETS, ScoringMode, award_for_matches
 from latice.tiles import Tile
 
