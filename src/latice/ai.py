@@ -19,6 +19,8 @@ if TYPE_CHECKING:
 # UI thread. Four is enough to cover buying/playing wind and a free placement.
 _HARD_MAX_FOLLOW_UPS = 4
 
+type _RngState = tuple[int, tuple[int, ...], float | None]
+
 
 def _neighbors(pos: tuple[int, int]):
     row, col = pos
@@ -122,18 +124,23 @@ class ComputerPlayer:
         self._game = game
         self._difficulty = difficulty
         self._rng = rng if rng is not None else random.Random()
-        self._rng_before_decision: object | None = None
+        self._rng_before_decision: _RngState | None = None
 
     @property
     def difficulty(self) -> Difficulty:
         return self._difficulty
 
-    def _consume_rng_before_decision(self) -> object:
-        state = self._rng_before_decision
+    def _snapshot_rng_state(self, *, consume_checkpoint: bool) -> _RngState:
+        if consume_checkpoint:
+            state = self._rng_before_decision
+            self._rng_before_decision = None
+            if state is not None:
+                return state
+        return self._rng.getstate()
+
+    def _restore_rng_state(self, state: _RngState) -> None:
+        self._rng.setstate(state)
         self._rng_before_decision = None
-        if state is None:
-            state = self._rng.getstate()
-        return state
 
     def next_action(self) -> Action | None:
         self._rng_before_decision = self._rng.getstate()

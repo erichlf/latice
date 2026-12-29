@@ -2,10 +2,23 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from enum import Enum, auto
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 if TYPE_CHECKING:
     from latice.player import Player
+
+
+class _TurnTimerSnapshot(NamedTuple):
+    active_index: int | None
+    running: bool
+    remaining: float
+
+
+class _ChessClockSnapshot(NamedTuple):
+    active_index: int | None
+    running: bool
+    expired_index: int | None
+    banks: tuple[float, float]
 
 
 class ChessPreset(Enum):
@@ -85,25 +98,32 @@ class TurnTimer:
         self._frozen = max(0.0, self.duration_seconds - self._elapsed(now))
         self._running = False
 
-    def _snapshot(self):
-        return (
-            self._active_player_index,
-            self._active_player,
-            self._running,
-            self.remaining_seconds,
+    def _snapshot(self) -> _TurnTimerSnapshot:
+        return _TurnTimerSnapshot(
+            active_index=self._active_player_index,
+            running=self._running,
+            remaining=self.remaining_seconds,
         )
 
-    def _restore(self, snapshot, now: float, players) -> None:
-        index, _active, running, remaining = snapshot
-        self._active_player_index = index
-        self._active_player = None if index is None else players[index]
-        self._running = running
-        if running:
+    def _restore(
+        self,
+        snapshot: _TurnTimerSnapshot,
+        now: float,
+        players: list[Player],
+    ) -> None:
+        self._active_player_index = snapshot.active_index
+        self._active_player = (
+            None
+            if snapshot.active_index is None
+            else players[snapshot.active_index]
+        )
+        self._running = snapshot.running
+        if snapshot.running:
             self._anchor = now - (
-                float(self.duration_seconds) - float(remaining)
+                float(self.duration_seconds) - float(snapshot.remaining)
             )
         else:
-            self._frozen = float(remaining)
+            self._frozen = float(snapshot.remaining)
 
 
 class ChessClock:
@@ -207,38 +227,39 @@ class ChessClock:
         index = self._active_player_index
         self._banks[index] = max(0.0, self._banks[index] - self._elapsed(now))
 
-    def _snapshot(self):
+    def _snapshot(self) -> _ChessClockSnapshot:
         banks = self.remaining_seconds
         expired_index = (
             self._active_player_index
             if self._expired_player is not None
             else None
         )
-        return (
-            self._active_player_index,
-            self._active_player,
-            self._running,
-            expired_index,
-            self._expired_player,
-            (float(banks[0]), float(banks[1])),
+        return _ChessClockSnapshot(
+            active_index=self._active_player_index,
+            running=self._running,
+            expired_index=expired_index,
+            banks=(float(banks[0]), float(banks[1])),
         )
 
-    def _restore(self, snapshot, now: float, players) -> None:
-        (
-            index,
-            _active,
-            running,
-            expired_index,
-            _expired,
-            banks,
-        ) = snapshot
-        self._active_player_index = index
-        self._active_player = None if index is None else players[index]
-        self._running = running
-        self._expired_player = (
-            None if expired_index is None else players[expired_index]
+    def _restore(
+        self,
+        snapshot: _ChessClockSnapshot,
+        now: float,
+        players: list[Player],
+    ) -> None:
+        self._active_player_index = snapshot.active_index
+        self._active_player = (
+            None
+            if snapshot.active_index is None
+            else players[snapshot.active_index]
         )
-        self._banks = [banks[0], banks[1]]
+        self._running = snapshot.running
+        self._expired_player = (
+            None
+            if snapshot.expired_index is None
+            else players[snapshot.expired_index]
+        )
+        self._banks = [snapshot.banks[0], snapshot.banks[1]]
         self._anchor = now
 
 

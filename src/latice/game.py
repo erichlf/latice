@@ -4,10 +4,16 @@ from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from enum import Enum, auto
+from typing import NamedTuple
 
-from latice.ai import ComputerPlayer, Difficulty, PlayerKind
+from latice.ai import ComputerPlayer, Difficulty, PlayerKind, _RngState
 from latice.board import BOARD_SIZE, Board
-from latice.clock import ChessClock, TurnTimer
+from latice.clock import (
+    ChessClock,
+    TurnTimer,
+    _ChessClockSnapshot,
+    _TurnTimerSnapshot,
+)
 from latice.player import Player
 from latice.scoring import Award, ScoringMode, score_placement
 from latice.tiles import Tile, shuffle
@@ -40,12 +46,17 @@ class Outcome:
             raise ValueError("timeout requires a winner")
 
 
+class _PlayerSnapshot(NamedTuple):
+    rack: tuple[Tile, ...]
+    pool: tuple[Tile, ...]
+    sunstones: int
+    halfstones: int
+
+
 @dataclass(frozen=True)
 class _UndoSnapshot:
     board_tiles: dict[tuple[int, int], Tile]
-    players: tuple[
-        tuple[tuple[Tile, ...], tuple[Tile, ...], int, int], ...
-    ]
+    players: tuple[_PlayerSnapshot, ...]
     wind_discard: tuple[Tile, ...]
     current_index: int
     turn_placements: int
@@ -53,9 +64,9 @@ class _UndoSnapshot:
     turn_had_progress: bool
     no_progress_turns: int
     outcome: Outcome | None
-    rng_state: object
-    ai_rng_state: object
-    clock_state: object | None
+    rng_state: _RngState
+    ai_rng_state: _RngState
+    clock_state: _TurnTimerSnapshot | _ChessClockSnapshot | None
 
 
 class Game:
@@ -220,18 +231,19 @@ class Game:
     def _capture_snapshot(self) -> _UndoSnapshot | None:
         if self._history is None:
             return None
-        if self.current_player.kind is PlayerKind.COMPUTER:
-            ai_rng_state = self._ai._consume_rng_before_decision()
-        else:
-            ai_rng_state = self._ai._rng.getstate()
+        ai_rng_state = self._ai._snapshot_rng_state(
+            consume_checkpoint=(
+                self.current_player.kind is PlayerKind.COMPUTER
+            )
+        )
         return _UndoSnapshot(
             board_tiles=dict(self._board._tiles),
             players=tuple(
-                (
-                    tuple(member.rack),
-                    tuple(member.pool),
-                    member.sunstones,
-                    member.halfstones,
+                _PlayerSnapshot(
+                    rack=tuple(member.rack),
+                    pool=tuple(member.pool),
+                    sunstones=member.sunstones,
+                    halfstones=member.halfstones,
                 )
                 for member in self._players
             ),
@@ -256,16 +268,11 @@ class Game:
     def _restore_snapshot(self, snapshot: _UndoSnapshot) -> None:
         self._board._tiles.clear()
         self._board._tiles.update(snapshot.board_tiles)
-        for player, (
-            rack,
-            pool,
-            sunstones,
-            halfstones,
-        ) in zip(self._players, snapshot.players):
-            player.rack = list(rack)
-            player.pool = list(pool)
-            player.sunstones = sunstones
-            player.halfstones = halfstones
+        for player, saved in zip(self._players, snapshot.players):
+            player.rack = list(saved.rack)
+            player.pool = list(saved.pool)
+            player.sunstones = saved.sunstones
+            player.halfstones = saved.halfstones
         self._wind_discard[:] = snapshot.wind_discard
         self._current_index = snapshot.current_index
         self._turn_placements = snapshot.turn_placements
@@ -274,8 +281,7 @@ class Game:
         self._no_progress_turns = snapshot.no_progress_turns
         self._outcome = snapshot.outcome
         self._rng.setstate(snapshot.rng_state)
-        self._ai._rng.setstate(snapshot.ai_rng_state)
-        self._ai._rng_before_decision = None
+        self._ai._restore_rng_state(snapshot.ai_rng_state)
         clock = self._clock
         if clock is not None and snapshot.clock_state is not None:
             now = (

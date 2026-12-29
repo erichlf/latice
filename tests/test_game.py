@@ -71,6 +71,17 @@ def snapshot(game):
     )
 
 
+class FakeTimeSource:
+    def __init__(self, value=0.0):
+        self.value = value
+
+    def __call__(self):
+        return self.value
+
+    def advance(self, seconds):
+        self.value += seconds
+
+
 def test_outcome_and_enums_shape():
     assert [member.name for member in EndReason] == [
         "IMMEDIATE_WIN",
@@ -3119,15 +3130,20 @@ def test_undo_across_turn_timer_expiry_restores_turn_and_time():
     )
     source.advance(10)
     game.place_tile(0, (4, 5))
-    source.advance(5)
-    game.end_turn()
+    source.advance(50)
+    assert game.update_clock() is True
     assert game.current_player is bob
     assert game.clock.remaining_seconds == 60.0
+    assert alice.sunstones == 3
+    assert alice.rack == [WIND_TILE]
     assert game.undo() is True
     assert game.current_player is alice
     assert game.clock.remaining_seconds == 50.0
     assert game.clock.active_player is alice
     assert game.board.tile_at((4, 5)) is None
+    assert alice.rack == [RED_TURTLE]
+    assert alice.pool == [WIND_TILE]
+    assert alice.sunstones == 5
     source.advance(5)
     assert game.clock.remaining_seconds == 45.0
 
@@ -3177,17 +3193,6 @@ def test_undo_exchange_with_seeded_rng_repeats_same_rack_and_pool():
     game.exchange_tiles([0])
     assert alice.rack == first_rack
     assert alice.pool == first_pool
-
-
-class FakeTimeSource:
-    def __init__(self, value=0.0):
-        self.value = value
-
-    def __call__(self):
-        return self.value
-
-    def advance(self, seconds):
-        self.value += seconds
 
 
 def test_undo_restores_exact_counters_flags_and_identities_after_turns():
