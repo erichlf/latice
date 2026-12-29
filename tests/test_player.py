@@ -28,6 +28,7 @@ def test_player_defaults():
     assert player.rack == []
     assert player.sunstones == 0
     assert player.halfstones == 0
+    assert player.resigned is False
     assert player.remaining_tiles == 0
 
 
@@ -64,6 +65,7 @@ def test_player_equality_and_unhashable():
     )
     assert Player("Alice") != Player("Bob")
     assert Player("Alice", sunstones=1) != Player("Alice", sunstones=2)
+    assert Player("Alice", resigned=True) != Player("Alice")
     with pytest.raises(TypeError):
         hash(Player("Alice"))
 
@@ -128,6 +130,19 @@ def test_player_non_int_or_bool_stones_raise_type_error(field_name, value):
 def test_player_negative_stones_raise_value_error(field_name, value):
     with pytest.raises(ValueError):
         Player("Alice", **{field_name: value})
+
+
+@pytest.mark.parametrize("value", [0, 1, "yes", None])
+def test_player_non_bool_resigned_raises_type_error(value):
+    with pytest.raises(TypeError):
+        Player("Alice", resigned=value)
+
+
+def test_player_resigned_assignment_rejects_non_bool_unchanged():
+    player = _assignment_player()
+    with pytest.raises(TypeError):
+        player.resigned = "yes"
+    assert player.resigned is False
 
 
 @pytest.mark.parametrize(

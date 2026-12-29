@@ -126,7 +126,12 @@ def test_normal_tie_adds_no_wins_and_replays():
 
 @pytest.mark.parametrize(
     "reason",
-    [EndReason.IMMEDIATE_WIN, EndReason.FORCED_PASS, EndReason.TIMEOUT],
+    [
+        EndReason.IMMEDIATE_WIN,
+        EndReason.FORCED_PASS,
+        EndReason.TIMEOUT,
+        EndReason.RESIGN,
+    ],
 )
 def test_any_outcome_with_winner_counts_as_win(reason):
     series = MatchSeries(["Alice", "Bob"], 0, MatchKind.NORMAL, seed=5)
@@ -216,6 +221,21 @@ def occupied_count(board):
         for col in range(9)
         if board.tile_at((row, col)) is not None
     )
+
+
+def test_resignation_counts_as_series_win_and_resigned_player_plays_next_game():
+    series = MatchSeries(["Alice", "Bob"], 0, MatchKind.NORMAL, seed=5)
+    game = series.current_game
+    game.resign()
+    assert game.outcome == Outcome(game.players[1], EndReason.RESIGN)
+
+    series.advance()
+
+    assert series.wins == {"Alice": 0, "Bob": 1}
+    assert series.current_game is not game
+    next_game = series.current_game
+    assert [player.name for player in next_game.players] == ["Alice", "Bob"]
+    assert all(player.resigned is False for player in next_game.players)
 
 
 def test_replacement_game_is_fresh_and_uses_stored_names():

@@ -48,9 +48,19 @@ open rack slot. Kiddie mode has no wind tiles.
 Exchange swaps selected rack tiles for tiles from the pool and counts as a
 move in the turn.
 
-Playing your last tile wins at once. When no player has a legal move, the
-player with the fewest remaining tiles wins. A tie is possible when two or more
-players share the fewest tiles. A chess clock that runs out loses the game for
+Resigning takes the current player out of the game at once. In a 2 player game
+the opponent wins immediately. In a 3 or 4 player game the resigned player
+cannot take any more turns or win, their placed tiles stay on the board and
+still count for matching, and play continues among the remaining players until
+one of them plays their last tile, no remaining player has a legal move, or
+only one player is left in. The side panel marks a resigned player as out. A
+resignation clears the undo history, so Undo stops at the resignation and
+cannot reverse it; actions taken after it can still be undone one at a time.
+
+Playing your last tile wins at once. When no player still in has a legal move,
+the player still in with the fewest remaining tiles wins. A tie is possible
+when two or more players still in share the fewest tiles. Resigned players are
+ignored in that comparison. A chess clock that runs out loses the game for
 that player. When the 1-minute turn timer runs out, the turn ends and the rack
 refills.
 
@@ -64,7 +74,9 @@ action is refunded, and repeating an undone exchange or computer action can
 repeat the same draw or choice. Undoing an exchange, wind play, or Buy Wind
 refunds its payment. There is no redo. Undo is unavailable in a payment choice, exchange selection, or wind
 mode until you cancel that mode, and it is disabled once the game has an
-outcome. A winning action or other game over stays final.
+outcome. A winning action or other game over stays final. Resigning clears the
+undo history, so Undo cannot cross a resignation; actions taken after the
+resignation can still be undone one at a time back to it.
 
 Computer players take full legal turns automatically, applying one action at a
 time about every 0.6 seconds. The status line shows the computer player's turn
@@ -116,6 +128,15 @@ match, or 3 wins in a championship match.
   until you select at least one tile.
 - Click Buy Wind to buy a wind tile. The button shows its sunstone cost, such
   as `Buy Wind (3)`.
+- Click Resign on your turn to open a confirmation dialog. It names the current
+  player and states whether they lose the game or are out with play
+  continuing. Click Resign in the dialog to resign, or click Cancel or press
+  Esc to close it and return to the game as it was. Board, rack, panel, and
+  other input does nothing while the dialog is open. Clocks keep running while
+  it is open: if the 1-minute turn timer runs out, the turn ends as usual and
+  the dialog closes, and if a chess clock runs out, the game ends by timeout.
+  Resign does nothing during a computer turn or during a payment choice,
+  exchange selection, or wind mode.
 - Click a wind tile in the rack to enter wind mode. Click a source board tile,
   then click a legal destination square. Click the same wind tile again or
   click Cancel to leave wind mode.
@@ -139,7 +160,8 @@ match, or 3 wins in a championship match.
   same as clicking Undo. Hold and key repeat do not undo extra actions; each
   physical press undoes one action.
 - Esc or right-click cancels the current selection, exchange mode, wind mode,
-  or pending payment.
+  or pending payment. While the resignation dialog is open, Esc closes the
+  dialog. There is no keyboard shortcut for Resign.
 - Undo and Ctrl+Z work during a computer player's turn. If a human ends their
   turn and undoes before the computer acts, the human's action is reversed and
   control returns to that human player. After an undo that returns to a human
@@ -148,6 +170,8 @@ match, or 3 wins in a championship match.
 
 ### Game over overlay
 
+- The overlay names the winner and, after a resignation, the player or players
+  who resigned.
 - New Game starts a fresh game with the same setup.
 - Next Game appears in an unfinished match series and starts the next game.
 - Return to Setup returns to the setup screen.

@@ -61,20 +61,34 @@ Human.
 On the setup screen, Tab and Shift+Tab move focus, arrow keys change the
 focused setting, and Enter or Space advances focus or presses Start. In a game,
 click a rack tile and then a board square, or drag a rack tile onto a board
-square. The action panel has End Turn, Undo, Exchange, and Buy Wind. Click Undo
-or press Ctrl+Z to reverse the latest completed action, whichever player made
-it, including placements, wind plays, exchanges, and Buy Wind. Repeated Undo or
-Ctrl+Z steps back across turns one action at a time; there is no redo. If a
-human ends their turn and undoes before the computer acts, the human's action
-is reversed and control returns to that human player. Undo is unavailable
-while a payment, exchange selection, or wind mode is in progress, and it is
-disabled once the game has an outcome. Undo restores the board, racks, pools,
-stones, discard pile, turn state, clocks, and random state, and it remains
-available during a computer player's turn. Right-click or Esc cancels the current
-selection or mode. During a computer player's turn, other game mouse and
-keyboard input is ignored while the computer plays its legal actions
-automatically about every 0.6 seconds, but Undo and Ctrl+Z still work and
-computer play resumes from the restored state.
+square. The action panel has End Turn, Undo, Exchange, Buy Wind, and Resign.
+Click Undo or press Ctrl+Z to reverse the latest completed action, whichever
+player made it, including placements, wind plays, exchanges, and Buy Wind.
+Repeated Undo or Ctrl+Z steps back across turns one action at a time; there is
+no redo. If a human ends their turn and undoes before the computer acts, the
+human's action is reversed and control returns to that human player. Undo is
+unavailable while a payment, exchange selection, or wind mode is in progress,
+and it is disabled once the game has an outcome. Undo restores the board,
+racks, pools, stones, discard pile, turn state, clocks, and random state, and
+it remains available during a computer player's turn.
+
+Click Resign on your turn to open a confirmation dialog naming you and stating
+whether you will lose the game or be out while play continues. Resign confirms
+and Cancel or Esc closes the dialog, leaving the game as it was; clocks keep
+running while the dialog is open. Confirming in a 2 player game ends the game
+at once with the opponent as winner. In a 3 or 4 player game the resigned
+player is out and skipped on later turns, their placed tiles stay on the board,
+and the remaining players play on until one is left. The panel marks a
+resigned player as out. A resignation clears the undo history, so Undo cannot
+reverse it, but actions taken after the resignation can still be undone one at
+a time back to it. Resign is disabled during a computer turn and when there is
+no game or the game is over, and it does nothing during a payment choice,
+exchange selection, or wind mode.
+
+Right-click or Esc cancels the current selection or mode. During a computer
+player's turn, other game mouse and keyboard input is ignored while the
+computer plays its legal actions automatically about every 0.6 seconds, but
+Undo and Ctrl+Z still work and computer play resumes from the restored state.
 
 See [PLAYER_GUIDE.md](PLAYER_GUIDE.md) for how to play and all controls.
 
