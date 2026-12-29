@@ -1,3 +1,4 @@
+import copy
 import random
 import time
 from collections.abc import Callable
@@ -37,6 +38,24 @@ class Outcome:
             raise ValueError("immediate win requires a winner")
         if self.reason is EndReason.TIMEOUT and self.winner is None:
             raise ValueError("timeout requires a winner")
+
+
+@dataclass(frozen=True)
+class _UndoSnapshot:
+    board_tiles: dict[tuple[int, int], Tile]
+    players: tuple[
+        tuple[tuple[Tile, ...], tuple[Tile, ...], int, int], ...
+    ]
+    wind_discard: tuple[Tile, ...]
+    current_index: int
+    turn_placements: int
+    free_moves: int
+    turn_had_progress: bool
+    no_progress_turns: int
+    outcome: Outcome | None
+    rng_state: object
+    ai_rng_state: object
+    clock_state: object | None
 
 
 class Game:
@@ -98,6 +117,7 @@ class Game:
         self._clock = clock
         self._difficulty = difficulty
         self._ai = ComputerPlayer(self, difficulty, ai_rng)
+        self._history: list[_UndoSnapshot] | None = []
         self._time_source: Callable[[], float] | None = None
         if clock is not None:
             source = time_source if time_source is not None else time.monotonic
@@ -174,6 +194,94 @@ class Game:
     def wind_buyback_cost(self) -> int:
         return 2 if len(self._players) == 4 else 3
 
+    @property
+    def can_undo(self) -> bool:
+        return bool(self._history) and self._outcome is None
+
+    def undo(self) -> bool:
+        if not self.can_undo:
+            return False
+        assert self._history is not None
+        self._restore_snapshot(self._history.pop())
+        return True
+
+    def __deepcopy__(self, memo: dict[int, object]) -> Game:
+        clone = self.__class__.__new__(self.__class__)
+        memo[id(self)] = clone
+        for attr, value in self.__dict__.items():
+            if attr == "_history":
+                continue
+            setattr(clone, attr, copy.deepcopy(value, memo))
+        clone._history = None
+        return clone
+
+    def _capture_snapshot(self) -> _UndoSnapshot | None:
+        if self._history is None:
+            return None
+        if self.current_player.kind is PlayerKind.COMPUTER:
+            ai_rng_state = self._ai._consume_rng_before_decision()
+        else:
+            ai_rng_state = self._ai._rng.getstate()
+        clock = self._clock
+        return _UndoSnapshot(
+            board_tiles=dict(self._board._tiles),
+            players=tuple(
+                (
+                    tuple(member.rack),
+                    tuple(member.pool),
+                    member.sunstones,
+                    member.halfstones,
+                )
+                for member in self._players
+            ),
+            wind_discard=tuple(self._wind_discard),
+            current_index=self._current_index,
+            turn_placements=self._turn_placements,
+            free_moves=self._free_moves,
+            turn_had_progress=self._turn_had_progress,
+            no_progress_turns=self._no_progress_turns,
+            outcome=self._outcome,
+            rng_state=self._rng.getstate(),
+            ai_rng_state=ai_rng_state,
+            clock_state=None if clock is None else clock._snapshot(),
+        )
+
+    def _record_snapshot(self, snapshot: _UndoSnapshot | None) -> None:
+        if snapshot is not None and self._history is not None:
+            self._history.append(snapshot)
+
+    def _restore_snapshot(self, snapshot: _UndoSnapshot) -> None:
+        self._board._tiles.clear()
+        self._board._tiles.update(snapshot.board_tiles)
+        for player, (
+            rack,
+            pool,
+            sunstones,
+            halfstones,
+        ) in zip(self._players, snapshot.players):
+            player.rack = list(rack)
+            player.pool = list(pool)
+            player.sunstones = sunstones
+            player.halfstones = halfstones
+        self._wind_discard[:] = snapshot.wind_discard
+        self._current_index = snapshot.current_index
+        self._turn_placements = snapshot.turn_placements
+        self._free_moves = snapshot.free_moves
+        self._turn_had_progress = snapshot.turn_had_progress
+        self._no_progress_turns = snapshot.no_progress_turns
+        self._outcome = snapshot.outcome
+        self._rng.setstate(snapshot.rng_state)
+        self._ai._rng.setstate(snapshot.ai_rng_state)
+        self._ai._rng_before_decision = None
+        clock = self._clock
+        if clock is not None and snapshot.clock_state is not None:
+            now = (
+                self._time_source()
+                if self._time_source is not None
+                else time.monotonic()
+            )
+            clock._restore(snapshot.clock_state, now, self._players)
+
     def can_buy_back_wind(self) -> bool:
         player = self.current_player
         return (
@@ -203,6 +311,7 @@ class Game:
         _, can_place = self._placement_tile(player, index, pos, tile)
         if not can_place:
             raise ValueError("illegal placement")
+        snapshot = self._capture_snapshot()
         self._apply_move_payment(plan)
         player.rack.pop(index)
         self._board.place(tile, pos)
@@ -214,6 +323,7 @@ class Game:
         if not player.pool and not player.rack:
             self._outcome = Outcome(player, EndReason.IMMEDIATE_WIN)
             self._stop_clock_at_win()
+        self._record_snapshot(snapshot)
         return award
 
     def play_wind_tile(
@@ -243,6 +353,7 @@ class Game:
             raise ValueError("tile must be a wind tile")
         if not can_shift:
             raise ValueError("illegal shift")
+        snapshot = self._capture_snapshot()
         self._apply_move_payment(plan)
         player.rack.pop(index)
         self._wind_discard.append(tile)
@@ -253,6 +364,7 @@ class Game:
         if not player.pool and not player.rack:
             self._outcome = Outcome(player, EndReason.IMMEDIATE_WIN)
             self._stop_clock_at_win()
+        self._record_snapshot(snapshot)
 
     def exchange_tiles(
         self, indices: list[int] | tuple[int, ...], payment: Payment | None = None
@@ -278,6 +390,7 @@ class Game:
         if self._mode is ScoringMode.KIDDIE and self._turn_placements >= 1:
             raise ValueError("kiddie mode allows one move per turn")
         plan = self._validate_move_payment(payment)
+        snapshot = self._capture_snapshot()
         selected = sorted(indices)
         exchanged = [player.rack[index] for index in selected]
         chosen = set(selected)
@@ -293,6 +406,7 @@ class Game:
         player.rack[:] = new_rack
         player.pool[:] = new_pool
         self._turn_placements += 1
+        self._record_snapshot(snapshot)
 
     def buy_back_wind(self) -> None:
         if self._outcome is not None:
@@ -307,9 +421,11 @@ class Game:
         cost = self.wind_buyback_cost
         if player.sunstones < cost:
             raise ValueError("insufficient sunstones")
+        snapshot = self._capture_snapshot()
         player.sunstones -= cost
         player.rack.append(self._wind_discard.pop())
         self._turn_had_progress = True
+        self._record_snapshot(snapshot)
 
     def _placement_tile(
         self,

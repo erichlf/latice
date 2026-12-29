@@ -122,12 +122,21 @@ class ComputerPlayer:
         self._game = game
         self._difficulty = difficulty
         self._rng = rng if rng is not None else random.Random()
+        self._rng_before_decision: object | None = None
 
     @property
     def difficulty(self) -> Difficulty:
         return self._difficulty
 
+    def _consume_rng_before_decision(self) -> object:
+        state = self._rng_before_decision
+        self._rng_before_decision = None
+        if state is None:
+            state = self._rng.getstate()
+        return state
+
     def next_action(self) -> Action | None:
+        self._rng_before_decision = self._rng.getstate()
         game = self._game
         if game.game_over:
             return None

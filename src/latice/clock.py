@@ -85,6 +85,26 @@ class TurnTimer:
         self._frozen = max(0.0, self.duration_seconds - self._elapsed(now))
         self._running = False
 
+    def _snapshot(self):
+        return (
+            self._active_player_index,
+            self._active_player,
+            self._running,
+            self.remaining_seconds,
+        )
+
+    def _restore(self, snapshot, now: float, players) -> None:
+        index, _active, running, remaining = snapshot
+        self._active_player_index = index
+        self._active_player = None if index is None else players[index]
+        self._running = running
+        if running:
+            self._anchor = now - (
+                float(self.duration_seconds) - float(remaining)
+            )
+        else:
+            self._frozen = float(remaining)
+
 
 class ChessClock:
     def __init__(self, preset: ChessPreset) -> None:
@@ -186,6 +206,40 @@ class ChessClock:
     def _deduct_elapsed(self, now: float) -> None:
         index = self._active_player_index
         self._banks[index] = max(0.0, self._banks[index] - self._elapsed(now))
+
+    def _snapshot(self):
+        banks = self.remaining_seconds
+        expired_index = (
+            self._active_player_index
+            if self._expired_player is not None
+            else None
+        )
+        return (
+            self._active_player_index,
+            self._active_player,
+            self._running,
+            expired_index,
+            self._expired_player,
+            (float(banks[0]), float(banks[1])),
+        )
+
+    def _restore(self, snapshot, now: float, players) -> None:
+        (
+            index,
+            _active,
+            running,
+            expired_index,
+            _expired,
+            banks,
+        ) = snapshot
+        self._active_player_index = index
+        self._active_player = None if index is None else players[index]
+        self._running = running
+        self._expired_player = (
+            None if expired_index is None else players[expired_index]
+        )
+        self._banks = [banks[0], banks[1]]
+        self._anchor = now
 
 
 class TimedMode(Enum):

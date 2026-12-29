@@ -212,12 +212,17 @@ class GameProtocol(Protocol):
 
     def can_buy_back_wind(self) -> bool: ...
 
+    can_undo: bool
+
+    def undo(self) -> bool: ...
+
     # Optional at runtime: payloads may omit update_clock when untimed.
     def update_clock(self) -> bool: ...
 
 
 class PanelAction(Enum):
     END_TURN = auto()
+    UNDO = auto()
     EXCHANGE = auto()
     BUY_WIND = auto()
     CONFIRM = auto()
@@ -2254,6 +2259,7 @@ class GameScreen(Screen):
             "play_wind_tile",
             "buy_back_wind",
             "can_buy_back_wind",
+            "undo",
         ):
             if not callable(getattr(payload, method, None)):
                 raise TypeError(f"game payload must provide a callable {method}")
@@ -2269,7 +2275,7 @@ class GameScreen(Screen):
         ):
             if not callable(getattr(board, method, None)):
                 raise TypeError(f"game payload board must provide {method}()")
-        for attr in ("game_over", "is_next_move_free"):
+        for attr in ("game_over", "is_next_move_free", "can_undo"):
             if not isinstance(getattr(payload, attr, None), bool):
                 raise TypeError(f"game payload {attr} must be a bool")
         free_moves = getattr(payload, "free_moves_remaining", None)
@@ -2862,6 +2868,10 @@ class GameScreen(Screen):
                 self._handle_overlay_press(event.pos)
             return
         if self._is_computer_turn(game):
+            if self._is_undo_key(event):
+                self._undo()
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                self._handle_computer_turn_press(event.pos)
             return
         if event.type in (
             pygame.MOUSEMOTION,
@@ -2872,6 +2882,8 @@ class GameScreen(Screen):
         if event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
                 self._cancel()
+            elif self._is_undo_key(event):
+                self._undo()
             return
         if event.type == pygame.MOUSEBUTTONDOWN:
             if event.button == 3:
@@ -2942,6 +2954,37 @@ class GameScreen(Screen):
             else:
                 self._pressed_was_selected = False
 
+    @staticmethod
+    def _is_undo_key(event: pygame.event.Event) -> bool:
+        return (
+            event.type == pygame.KEYDOWN
+            and event.key == pygame.K_z
+            and bool(getattr(event, "mod", 0) & pygame.KMOD_CTRL)
+            and not getattr(event, "repeat", False)
+        )
+
+    def _handle_computer_turn_press(self, pos: tuple[int, int]) -> None:
+        for control in self._panel_controls(self._layout):
+            if control.rect.collidepoint(pos):
+                if control.action is PanelAction.UNDO and control.enabled:
+                    self._run_panel_action(control.action)
+                return
+
+    def _undo(self) -> None:
+        game = self.game
+        if game is None or game.game_over:
+            return
+        if (
+            self.pending_action is not None
+            or self.exchange_mode
+            or self.wind_index is not None
+        ):
+            return
+        if not game.undo():
+            return
+        self._cancel()
+        self._reset_computer_turn()
+
     def _cancel(self) -> None:
         self.pending_action = None
         self.wind_index = None
@@ -2989,7 +3032,7 @@ class GameScreen(Screen):
             return
         self._cancel()
 
-    def _panel_button_rects(self, layout: Layout) -> list[pygame.Rect]:
+    def _panel_row_rects(self, layout: Layout) -> list[pygame.Rect]:
         panel = layout.panel_rect
         inner_x = panel.x + self.theme.gap
         inner_width = panel.width - 2 * self.theme.gap
@@ -3005,8 +3048,27 @@ class GameScreen(Screen):
             for row in range(BUTTON_ROWS)
         ]
 
+    def _panel_button_rects(self, layout: Layout) -> list[pygame.Rect]:
+        rows = self._panel_row_rects(layout)
+        left_width = (rows[0].width - self.theme.gap) // 2
+        right_width = rows[0].width - left_width - self.theme.gap
+        return [
+            pygame.Rect(
+                rows[0].x, rows[0].y, left_width, BUTTON_HEIGHT
+            ),
+            pygame.Rect(
+                rows[0].x + left_width + self.theme.gap,
+                rows[0].y,
+                right_width,
+                BUTTON_HEIGHT,
+            ),
+            rows[1],
+            rows[2],
+        ]
+
     def _panel_controls(self, layout: Layout) -> list[PanelControl]:
         rects = self._panel_button_rects(layout)
+        rows = self._panel_row_rects(layout)
         game = self.game
         buy_label = (
             "Buy Wind"
@@ -3018,43 +3080,44 @@ class GameScreen(Screen):
                 PanelControl(
                     rects[0], "End Turn", False, PanelAction.END_TURN
                 ),
+                PanelControl(rects[1], "Undo", False, PanelAction.UNDO),
                 PanelControl(
-                    rects[1], "Exchange", False, PanelAction.EXCHANGE
+                    rects[2], "Exchange", False, PanelAction.EXCHANGE
                 ),
                 PanelControl(
-                    rects[2], buy_label, False, PanelAction.BUY_WIND
+                    rects[3], buy_label, False, PanelAction.BUY_WIND
                 ),
             ]
         player = game.current_player
         if self.pending_action is not None:
             return [
                 PanelControl(
-                    rects[0],
+                    rows[0],
                     f"1 Sunstone (have {player.sunstones})",
                     player.sunstones >= 1,
                     PanelAction.PAY_SUNSTONE,
                 ),
                 PanelControl(
-                    rects[1],
+                    rows[1],
                     f"2 Halfstones (have {player.halfstones})",
                     player.halfstones >= 2,
                     PanelAction.PAY_HALFSTONES,
                 ),
-                PanelControl(rects[2], "Cancel", True, PanelAction.CANCEL),
+                PanelControl(rows[2], "Cancel", True, PanelAction.CANCEL),
             ]
         if self.wind_index is not None:
             return [
-                PanelControl(rects[0], "Cancel", True, PanelAction.CANCEL)
+                PanelControl(rows[0], "Cancel", True, PanelAction.CANCEL)
             ]
         if self.exchange_mode:
             return [
                 PanelControl(
-                    rects[0],
+                    rows[0],
                     "Confirm",
                     bool(self.exchange_selection),
                     PanelAction.CONFIRM,
                 ),
-                PanelControl(rects[1], "Cancel", True, PanelAction.CANCEL),
+                PanelControl(rows[1], "Cancel", True, PanelAction.CANCEL),
             ]
         exchange_enabled = (
             bool(player.rack)
@@ -3067,10 +3130,13 @@ class GameScreen(Screen):
         return [
             PanelControl(rects[0], "End Turn", True, PanelAction.END_TURN),
             PanelControl(
-                rects[1], "Exchange", exchange_enabled, PanelAction.EXCHANGE
+                rects[1], "Undo", game.can_undo, PanelAction.UNDO
             ),
             PanelControl(
-                rects[2],
+                rects[2], "Exchange", exchange_enabled, PanelAction.EXCHANGE
+            ),
+            PanelControl(
+                rects[3],
                 buy_label,
                 game.can_buy_back_wind(),
                 PanelAction.BUY_WIND,
@@ -3088,6 +3154,8 @@ class GameScreen(Screen):
     def _run_panel_action(self, action: PanelAction) -> None:
         if action is PanelAction.END_TURN:
             self._end_turn()
+        elif action is PanelAction.UNDO:
+            self._undo()
         elif action is PanelAction.EXCHANGE:
             self._clear_selection()
             self.exchange_mode = True

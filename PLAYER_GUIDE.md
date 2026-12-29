@@ -54,13 +54,27 @@ players share the fewest tiles. A chess clock that runs out loses the game for
 that player. When the 1-minute turn timer runs out, the turn ends and the rack
 refills.
 
+You can undo the last completed placement, wind play, exchange, or Buy Wind
+with the Undo button or Ctrl+Z. Repeated undo steps back one action at a time,
+across turns if needed, and restores the exact earlier state: board tiles,
+racks, pools, stones, wind discard pile, turn counters, clocks, and random
+state. The clock time spent after the undone action is refunded, and repeating
+an undone exchange or computer action can repeat the same draw or choice.
+Undoing an exchange, wind play, or Buy Wind refunds its payment. There is no
+redo. Undo is unavailable in a payment choice, exchange selection, or wind
+mode until you cancel that mode, and it is disabled once the game has an
+outcome. A winning action or other game over stays final.
+
 Computer players take full legal turns automatically, applying one action at a
 time about every 0.6 seconds. The status line shows the computer player's turn
 using its automatic name. While the current player is a computer, game mouse
-and keyboard input is locked and does nothing. There is no skip, fast-forward,
-pause, or takeover control. A computer player's turn still times out on the
-1-minute turn timer, and a chess clock running out on a computer turn loses the
-game for that computer player.
+and keyboard input is locked and does nothing, except that Undo and Ctrl+Z can
+still reverse the computer's latest completed action. After an undo during a
+computer turn, computer play resumes from the restored state after the usual
+delay; an undo that returns to a human player unlocks that player's input.
+There is no skip, fast-forward, pause, or takeover control. A computer player's
+turn still times out on the 1-minute turn timer, and a chess clock running out
+on a computer turn loses the game for that computer player.
 
 In a match series, the game over overlay shows the wins so far, Next Game
 starts the next game, and a tied game is replayed with no score change. The
@@ -88,6 +102,10 @@ match, or 3 wins in a championship match.
 - Legal squares highlight while a tile is selected. Clicking the selected rack
   tile again deselects it.
 - Click End Turn to end your turn, or Exchange to start an exchange.
+- Click Undo to reverse the last completed action. Undo is disabled when there
+  is nothing to undo, during a payment choice, exchange selection, or wind
+  mode, and after game over. The panel omits Undo while one of those modes is
+  active; cancel the mode with Cancel or Esc first.
 - In exchange mode, click rack tiles to select or deselect them, then click
   Confirm to exchange or Cancel to leave exchange mode. Confirm is disabled
   until you select at least one tile.
@@ -103,7 +121,20 @@ match, or 3 wins in a championship match.
 - Right-click or Esc cancels the current selection, exchange mode, wind mode,
   or pending payment. Losing window focus also cancels.
 - Game mouse and keyboard input is ignored while a computer player is taking
-  its turn. There is no skip, pause, fast-forward, or takeover control.
+  its turn, except for Undo and Ctrl+Z, which reverse the computer's latest
+  completed action and let computer play resume from the restored state. There
+  is no skip, pause, fast-forward, or takeover control.
+
+### Game screen keyboard
+
+- Ctrl+Z reverses the last completed action, the same as clicking Undo. Hold
+  and key repeat do not undo extra actions; each physical press undoes one
+  action.
+- Esc or right-click cancels the current selection, exchange mode, wind mode,
+  or pending payment.
+- Undo and Ctrl+Z work during a computer player's turn. After an undo that
+  returns to a human player, that player's input is active again.
+- Game over is final, so Undo and Ctrl+Z do nothing after an outcome.
 
 ### Game over overlay
 
