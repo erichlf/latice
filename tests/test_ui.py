@@ -1077,11 +1077,6 @@ def make_invalid_payload(case):
         stub.outcome = SimpleNamespace(
             winner=None, reason=SimpleNamespace(name="IMMEDIATE_WIN")
         )
-    elif case == "outcome-resign-without-winner":
-        stub.game_over = True
-        stub.outcome = SimpleNamespace(
-            winner=None, reason=SimpleNamespace(name="RESIGN")
-        )
     elif case == "missing-place-tile":
         stub.place_tile = None
     elif case == "missing-is-next-move-free":
@@ -1143,7 +1138,6 @@ def make_invalid_payload(case):
         "outcome-reason-missing-name",
         "outcome-reason-unknown-name",
         "outcome-immediate-win-without-winner",
-        "outcome-resign-without-winner",
         "missing-place-tile",
         "missing-is-next-move-free",
         "missing-end-turn",
@@ -10310,6 +10304,21 @@ def test_game_screen_overlay_resignation_reason_lists_resigned_players():
 
     players[1].resigned = True
     assert screen._overlay_reason() == "Alice and Bob resigned."
+
+
+def test_game_screen_overlay_resignation_tie_names_resignation():
+    players = [
+        make_player("Alice"),
+        make_player("Bob", rack=[WIND_TILE]),
+        make_player("Cara", rack=[WIND_TILE]),
+    ]
+    players[0].resigned = True
+    game = make_finished_game(players, None, EndReason.RESIGN)
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(game)
+
+    assert screen._overlay_heading() == "Bob and Cara tie"
+    assert screen._overlay_reason() == "Alice resigned."
 
 
 def test_game_screen_series_resignation_credits_winner_and_next_game_restores_players():

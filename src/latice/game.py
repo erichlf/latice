@@ -51,8 +51,6 @@ class Outcome:
             raise ValueError("immediate win requires a winner")
         if self.reason is EndReason.TIMEOUT and self.winner is None:
             raise ValueError("timeout requires a winner")
-        if self.reason is EndReason.RESIGN and self.winner is None:
-            raise ValueError("resignation requires a winner")
 
 
 class _PlayerSnapshot(NamedTuple):
@@ -614,7 +612,7 @@ class Game:
         now = None
         if clock is not None and clock.is_running:
             now = self._time_source()
-        self._finish_turn(now)
+        self._finish_turn(now, EndReason.RESIGN)
 
     def end_turn(self) -> None:
         if self._outcome is not None:
@@ -625,7 +623,9 @@ class Game:
             now = self._time_source()
         self._finish_turn(now)
 
-    def _finish_turn(self, now: float | None) -> None:
+    def _finish_turn(
+        self, now: float | None, end_reason: EndReason = EndReason.FORCED_PASS
+    ) -> None:
         # now is None when no running clock needs settlement.
         for member in self._players:
             member.sunstones = min(member.sunstones, 3)
@@ -656,7 +656,7 @@ class Game:
                 member for member, count in zip(active, counts) if count == lowest
             ]
             winner = lowest_players[0] if len(lowest_players) == 1 else None
-            self._outcome = Outcome(winner, EndReason.FORCED_PASS)
+            self._outcome = Outcome(winner, end_reason)
             if self._clock is not None and now is not None:
                 self._clock._stop_settled(now)
             return

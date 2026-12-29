@@ -2337,10 +2337,6 @@ class GameScreen(Screen):
                 raise TypeError(
                     "game payload outcome immediate win must have a winner"
                 )
-            if reason_name == REASON_RESIGN and winner is None:
-                raise TypeError(
-                    "game payload outcome resignation must have a winner"
-                )
 
     @staticmethod
     def _validate_series(series: object, game: object | None) -> None:

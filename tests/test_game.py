@@ -122,11 +122,10 @@ def test_outcome_timeout_without_winner_raises_value_error():
         Outcome(None, EndReason.TIMEOUT)
 
 
-def test_outcome_resign_requires_winner():
+def test_outcome_resign_allows_winner_or_tie():
     alice = Player("Alice")
     assert Outcome(alice, EndReason.RESIGN).winner is alice
-    with pytest.raises(ValueError):
-        Outcome(None, EndReason.RESIGN)
+    assert Outcome(None, EndReason.RESIGN).winner is None
 
 
 @pytest.mark.parametrize("board", [None, "board", 42, object()])
@@ -886,7 +885,7 @@ def test_resign_multiplayer_skips_player_preserves_tiles_and_ends_when_one_remai
         assert players[3].resigned is False
 
 
-def test_resign_forced_pass_excludes_resigned_player_from_fewest_tiles():
+def test_resign_no_legal_moves_excludes_resigned_player_from_fewest_tiles():
     board = Board()
     board.seed((4, 4), RED_BIRD)
     alice = Player("Alice", rack=[NAVY_TURTLE])
@@ -896,11 +895,11 @@ def test_resign_forced_pass_excludes_resigned_player_from_fewest_tiles():
 
     game.resign()
 
-    assert game.outcome == Outcome(carol, EndReason.FORCED_PASS)
+    assert game.outcome == Outcome(carol, EndReason.RESIGN)
     assert bob.sunstones == 3
 
 
-def test_resign_forced_pass_allows_tie_among_remaining_players():
+def test_resign_no_legal_moves_allows_tie_among_remaining_players():
     board = Board()
     board.seed((4, 4), RED_BIRD)
     alice = Player("Alice")
@@ -910,7 +909,7 @@ def test_resign_forced_pass_allows_tie_among_remaining_players():
 
     game.resign()
 
-    assert game.outcome == Outcome(None, EndReason.FORCED_PASS)
+    assert game.outcome == Outcome(None, EndReason.RESIGN)
 
 
 def test_resign_undo_stops_at_resignation_and_undoes_later_actions():
