@@ -1,8 +1,8 @@
-import copy
 import random
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from copy import deepcopy
+from dataclasses import dataclass, replace
 from enum import Enum, auto
 
 from latice.ai import ComputerPlayer, Difficulty, PlayerKind
@@ -208,10 +208,12 @@ class Game:
     def __deepcopy__(self, memo: dict[int, object]) -> "Game":
         clone = self.__class__.__new__(self.__class__)
         memo[id(self)] = clone
-        for attr, value in self.__dict__.items():
-            if attr == "_history":
-                continue
-            setattr(clone, attr, copy.deepcopy(value, memo))
+        attrs = {
+            attr: value
+            for attr, value in self.__dict__.items()
+            if attr != "_history"
+        }
+        clone.__dict__.update(deepcopy(attrs, memo))
         clone._history = None
         return clone
 
@@ -222,7 +224,6 @@ class Game:
             ai_rng_state = self._ai._consume_rng_before_decision()
         else:
             ai_rng_state = self._ai._rng.getstate()
-        clock = self._clock
         return _UndoSnapshot(
             board_tiles=dict(self._board._tiles),
             players=tuple(
@@ -243,11 +244,13 @@ class Game:
             outcome=self._outcome,
             rng_state=self._rng.getstate(),
             ai_rng_state=ai_rng_state,
-            clock_state=None if clock is None else clock._snapshot(),
+            clock_state=None,
         )
 
     def _record_snapshot(self, snapshot: _UndoSnapshot | None) -> None:
         if snapshot is not None and self._history is not None:
+            if self._outcome is None and self._clock is not None:
+                snapshot = replace(snapshot, clock_state=self._clock._snapshot())
             self._history.append(snapshot)
 
     def _restore_snapshot(self, snapshot: _UndoSnapshot) -> None:
