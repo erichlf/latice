@@ -2,6 +2,7 @@ import random
 
 import pytest
 
+from latice.ai import Difficulty, PlayerKind
 from latice.clock import ChessClock, ChessPreset, TimedMode, TurnTimer
 from latice.game import EndReason, Outcome
 from latice.game_factory import SetupKind, create_game
@@ -501,8 +502,6 @@ def test_match_rejects_non_timed_mode(timed):
 
 
 def test_match_series_defaults_to_all_human_normal():
-    from latice.ai import Difficulty, PlayerKind
-
     series = MatchSeries(["Alice", "Bob"], 0, MatchKind.NORMAL, seed=1)
 
     assert series.current_game.difficulty is Difficulty.NORMAL
@@ -513,8 +512,6 @@ def test_match_series_defaults_to_all_human_normal():
 
 
 def test_match_series_passes_kinds_and_difficulty_to_every_game():
-    from latice.ai import Difficulty, PlayerKind
-
     kinds = [PlayerKind.COMPUTER, PlayerKind.HUMAN, PlayerKind.COMPUTER]
     series = MatchSeries(
         ["Computer 1", "Alice", "Computer 2"],

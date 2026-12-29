@@ -7,11 +7,28 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from typing import TYPE_CHECKING
 
+from latice.board import BOARD_SIZE, Board
+from latice.scoring import NEIGHBOR_OFFSETS, ScoringMode, award_for_matches
+from latice.tiles import Tile
+
 if TYPE_CHECKING:
     from latice.game import Game, Payment
 
-_BOARD_SIZE = 9
-_NEIGHBOR_OFFSETS = ((-1, 0), (1, 0), (0, -1), (0, 1))
+_HARD_MAX_FOLLOW_UPS = 4
+
+
+def _neighbors(pos: tuple[int, int]):
+    row, col = pos
+    for dr, dc in NEIGHBOR_OFFSETS:
+        neighbor = (row + dr, col + dc)
+        if 0 <= neighbor[0] < BOARD_SIZE and 0 <= neighbor[1] < BOARD_SIZE:
+            yield neighbor
+
+
+def _matches_all(tile: Tile, neighbors: list[Tile]) -> bool:
+    return bool(neighbors) and all(
+        tile.matches(neighbor) for neighbor in neighbors
+    )
 
 
 class Difficulty(Enum):
@@ -94,7 +111,7 @@ class ComputerPlayer:
 
     @staticmethod
     def _is_kiddie(game: Game) -> bool:
-        return getattr(game.mode, "name", None) == "KIDDIE"
+        return game.mode is ScoringMode.KIDDIE
 
     @staticmethod
     def _action_sort_key(action: Action) -> tuple[object, ...]:
@@ -110,14 +127,10 @@ class ComputerPlayer:
 
     @staticmethod
     def _ordered_payments(game: Game) -> tuple[Payment, ...]:
-        payments = game.available_payments()
         return tuple(
             sorted(
-                payments,
-                key=lambda payment: (
-                    0 if payment.name == "HALFSTONES" else 1,
-                    payment.name,
-                ),
+                game.available_payments(),
+                key=game.payment_preference,
             )
         )
 
@@ -164,44 +177,39 @@ class ComputerPlayer:
                 )
         return actions
 
+    @staticmethod
     def _placement_rank(
-        self, game: Game, index: int, pos: tuple[int, int]
+        game: Game, index: int, pos: tuple[int, int]
     ) -> tuple[int, int, int, int]:
         tile = game.current_player.rack[index]
         matches = 0
-        row, col = pos
-        for dr, dc in _NEIGHBOR_OFFSETS:
-            neighbor_pos = (row + dr, col + dc)
-            if not game.board.in_bounds(neighbor_pos):
-                continue
+        for neighbor_pos in _neighbors(pos):
             neighbor = game.board.tile_at(neighbor_pos)
             if neighbor is not None and tile.matches(neighbor):
                 matches += 1
-        if self._is_kiddie(game):
-            table = {0: (0, 0), 1: (0, 1), 2: (1, 0), 3: (1, 0), 4: (1, 0)}
-        else:
-            table = {0: (0, 0), 1: (0, 0), 2: (0, 1), 3: (1, 0), 4: (2, 0)}
-        sunstones, halfstones = table[matches]
-        sun_bonus = 1 if game.board.is_sun_square(pos) else 0
-        return (sunstones + sun_bonus, halfstones, matches, sun_bonus)
+        sun_square = game.board.is_sun_square(pos)
+        award = award_for_matches(matches, game.mode, sun_square=sun_square)
+        sun_bonus = 1 if sun_square else 0
+        return (award.sunstones, award.halfstones, matches, sun_bonus)
+
+    def _choose_best(
+        self, ranked: list[tuple[tuple[object, ...], Action]]
+    ) -> Action:
+        best_rank = max(rank for rank, _action in ranked)
+        tied = sorted(
+            (item for item in ranked if item[0] == best_rank),
+            key=lambda item: self._action_sort_key(item[1]),
+        )
+        return self._rng.choice([action for _rank, action in tied])
 
     def _best_placement_action(
         self, game: Game, actions: list[Action]
     ) -> Action:
         ranked = [
-            (
-                self._placement_rank(game, action.index, action.pos),
-                self._action_sort_key(action),
-                action,
-            )
+            (self._placement_rank(game, action.index, action.pos), action)
             for action in actions
         ]
-        best_rank = max(rank for rank, _key, _action in ranked)
-        tied = sorted(
-            (item for item in ranked if item[0] == best_rank),
-            key=lambda item: item[1],
-        )
-        return self._rng.choice([item[2] for item in tied])
+        return self._choose_best(ranked)
 
     def _unplaceable_indices(self, game: Game) -> list[int]:
         squares = game.board.empty_squares()
@@ -231,39 +239,87 @@ class ComputerPlayer:
 
     def _wind_shifts(
         self, game: Game
-    ) -> list[tuple[int, tuple[int, int], tuple[int, int]]]:
+    ) -> list[tuple[tuple[int, int], tuple[int, int]]]:
         board = game.board
         results = []
-        for index, tile in enumerate(game.current_player.rack):
-            if not tile.is_wind:
-                continue
-            for row in range(_BOARD_SIZE):
-                for col in range(_BOARD_SIZE):
-                    source = (row, col)
-                    if board.tile_at(source) is None:
-                        continue
-                    for dr, dc in _NEIGHBOR_OFFSETS:
-                        dest = (row + dr, col + dc)
-                        if board.can_shift(source, dest):
-                            results.append((index, source, dest))
+        for row in range(BOARD_SIZE):
+            for col in range(BOARD_SIZE):
+                source = (row, col)
+                if board.tile_at(source) is None:
+                    continue
+                for dest in _neighbors(source):
+                    if board.can_shift(source, dest):
+                        results.append((source, dest))
         return results
 
-    def _wind_enables_placement(
-        self, game: Game, action: Action
-    ) -> bool:
-        sim = copy.deepcopy(game)
-        try:
-            action.apply(sim)
-        except (TypeError, ValueError):
-            return False
-        if sim.game_over or sim.current_player_index != game.current_player_index:
-            return False
-        return sim.is_next_move_free and bool(self._placements(sim))
+    def _enabled_wind_shifts(
+        self,
+        game: Game,
+        shifts: list[tuple[tuple[int, int], tuple[int, int]]],
+    ) -> list[tuple[tuple[int, int], tuple[int, int]]]:
+        board = game.board
+        tiles = [
+            tile for tile in game.current_player.rack if not tile.is_wind
+        ]
+        if not tiles:
+            return []
+        empty_squares = board.empty_squares()
+        empty_set = set(empty_squares)
+        original_placeable = set()
+        for pos in empty_squares:
+            neighbor_tiles = [
+                tile
+                for neighbor in _neighbors(pos)
+                if (tile := board.tile_at(neighbor)) is not None
+            ]
+            if any(
+                _matches_all(tile, neighbor_tiles) for tile in tiles
+            ):
+                original_placeable.add(pos)
+        enabled = []
+        for source, dest in shifts:
+            moved_tile = board.tile_at(source)
+            if moved_tile is None:
+                continue
+            affected = {dest}
+            for base in (source, dest):
+                affected.update(_neighbors(base))
+            if any(pos not in affected for pos in original_placeable):
+                enabled.append((source, dest))
+                continue
+            for pos in affected:
+                if pos == dest:
+                    continue
+                if pos != source and pos not in empty_set:
+                    continue
+                neighbor_tiles = []
+                for neighbor in _neighbors(pos):
+                    if neighbor == dest:
+                        neighbor_tile = moved_tile
+                    elif neighbor == source:
+                        neighbor_tile = None
+                    else:
+                        neighbor_tile = board.tile_at(neighbor)
+                    if neighbor_tile is not None:
+                        neighbor_tiles.append(neighbor_tile)
+                if any(
+                    _matches_all(tile, neighbor_tiles) for tile in tiles
+                ):
+                    enabled.append((source, dest))
+                    break
+        return enabled
 
     def _wind_actions(
         self, game: Game, *, all_payments: bool = False
     ) -> list[Action]:
         if self._is_kiddie(game):
+            return []
+        wind_indices = [
+            index
+            for index, tile in enumerate(game.current_player.rack)
+            if tile.is_wind
+        ]
+        if not wind_indices:
             return []
         shifts = self._wind_shifts(game)
         if not shifts:
@@ -271,18 +327,20 @@ class ComputerPlayer:
         options = self._payment_options(game, all_payments=all_payments)
         if not options:
             return []
+        enabled = self._enabled_wind_shifts(game, shifts)
         actions = []
-        for index, source, dest in shifts:
-            for payment in options:
-                action = Action(
-                    ActionKind.PLAY_WIND,
-                    index=index,
-                    source=source,
-                    dest=dest,
-                    payment=payment,
-                )
-                if self._wind_enables_placement(game, action):
-                    actions.append(action)
+        for index in wind_indices:
+            for source, dest in enabled:
+                for payment in options:
+                    actions.append(
+                        Action(
+                            ActionKind.PLAY_WIND,
+                            index=index,
+                            source=source,
+                            dest=dest,
+                            payment=payment,
+                        )
+                    )
         return actions
 
     def _buy_wind_action(self, game: Game) -> Action | None:
@@ -374,14 +432,19 @@ class ComputerPlayer:
             sim = copy.deepcopy(game)
             try:
                 action.apply(sim)
-                if (
-                    action.kind is not ActionKind.END_TURN
+                follow_ups = 0
+                while (
+                    follow_ups < _HARD_MAX_FOLLOW_UPS
                     and not sim.game_over
                     and sim.current_player_index == original_index
                 ):
                     follow_up = self._normal_action(sim)
-                    if follow_up is not None:
-                        follow_up.apply(sim)
+                    if follow_up is None:
+                        break
+                    follow_up.apply(sim)
+                    follow_ups += 1
+                    if follow_up.kind is ActionKind.PLACE:
+                        break
             except (TypeError, ValueError):
                 continue
             leaf_player = sim.players[original_index]
@@ -394,13 +457,9 @@ class ComputerPlayer:
                 leaf_player.sunstones,
                 leaf_player.halfstones,
                 leaf_rank,
+                action.kind is not ActionKind.END_TURN,
             )
-            ranked.append((rank, self._action_sort_key(action), action))
+            ranked.append((rank, action))
         if not ranked:
             return Action(ActionKind.END_TURN)
-        best_rank = max(rank for rank, _key, _action in ranked)
-        tied = sorted(
-            (item for item in ranked if item[0] == best_rank),
-            key=lambda item: item[1],
-        )
-        return self._rng.choice([item[2] for item in tied])
+        return self._choose_best(ranked)

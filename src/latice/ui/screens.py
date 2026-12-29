@@ -83,6 +83,9 @@ COMPUTER_ACTION_DELAY = 0.6
 REASON_IMMEDIATE_WIN = "IMMEDIATE_WIN"
 REASON_FORCED_PASS = "FORCED_PASS"
 REASON_TIMEOUT = "TIMEOUT"
+# Copies PlayerKind.COMPUTER from latice.ai. Keep in sync: UI modules
+# intentionally do not import the engine at runtime.
+COMPUTER_KIND_NAME = "COMPUTER"
 BUTTON_HEIGHT = 40
 BUTTON_ROWS = 3
 BUTTON_STACK_HEIGHT = BUTTON_ROWS * BUTTON_HEIGHT + (BUTTON_ROWS - 1) * GAP
@@ -2371,13 +2374,16 @@ class GameScreen(Screen):
         ) = None
         self.wind_index: int | None = None
         self.wind_source: tuple[int, int] | None = None
+        self._reset_computer_turn()
+
+    def _reset_computer_turn(self) -> None:
         self._computer_timer = 0.0
         self._computer_turn_player: object | None = None
 
     @staticmethod
     def _is_computer_player(player: object) -> bool:
         kind = getattr(player, "kind", None)
-        return getattr(kind, "name", None) == "COMPUTER"
+        return getattr(kind, "name", None) == COMPUTER_KIND_NAME
 
     def _is_computer_turn(self, game: GameProtocol) -> bool:
         return self._is_computer_player(game.current_player)
@@ -2635,8 +2641,7 @@ class GameScreen(Screen):
                 self._clear_feedback()
         game = self.game
         if game is None or game.game_over or self._overlay_visible():
-            self._computer_timer = 0.0
-            self._computer_turn_player = None
+            self._reset_computer_turn()
             return
         clock = getattr(game, "clock", None)
         if clock is not None:
@@ -2644,8 +2649,7 @@ class GameScreen(Screen):
             timed_out_name = game.current_player.name
             if game.update_clock():
                 self._cancel()
-                self._computer_timer = 0.0
-                self._computer_turn_player = None
+                self._reset_computer_turn()
                 if is_chess or game.game_over:
                     return
                 self._set_feedback(
@@ -2653,8 +2657,7 @@ class GameScreen(Screen):
                 )
                 return
         if not self._is_computer_turn(game):
-            self._computer_timer = 0.0
-            self._computer_turn_player = None
+            self._reset_computer_turn()
             return
         current = game.current_player
         if current is not self._computer_turn_player:
@@ -2664,19 +2667,16 @@ class GameScreen(Screen):
         if self._computer_timer < COMPUTER_ACTION_DELAY:
             return
         if game.game_over or not self._is_computer_turn(game):
-            self._computer_timer = 0.0
-            self._computer_turn_player = None
+            self._reset_computer_turn()
             return
         controller = getattr(game, "ai", None)
         next_action = getattr(controller, "next_action", None)
         if not callable(next_action):
-            self._computer_timer = 0.0
-            self._computer_turn_player = None
+            self._reset_computer_turn()
             return
         action = next_action()
         if action is None:
-            self._computer_timer = 0.0
-            self._computer_turn_player = None
+            self._reset_computer_turn()
             return
         self._cancel()
         action.apply(game)
@@ -2685,8 +2685,7 @@ class GameScreen(Screen):
             or not self._is_computer_turn(game)
             or game.current_player is not current
         ):
-            self._computer_timer = 0.0
-            self._computer_turn_player = None
+            self._reset_computer_turn()
         else:
             self._computer_timer -= COMPUTER_ACTION_DELAY
 

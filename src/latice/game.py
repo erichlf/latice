@@ -394,6 +394,12 @@ class Game:
             raise TypeError("payment must be a Payment")
         return payment in self.available_payments()
 
+    @staticmethod
+    def payment_preference(payment: Payment) -> int:
+        if not isinstance(payment, Payment):
+            raise TypeError("payment must be a Payment")
+        return 0 if payment is Payment.HALFSTONES else 1
+
     def has_legal_action(self, player: Player) -> bool:
         if not isinstance(player, Player):
             raise TypeError("player must be a Player")

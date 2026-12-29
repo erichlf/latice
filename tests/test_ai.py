@@ -1,13 +1,14 @@
+import copy
 import random
 
 import pytest
 
-from latice.ai import Action, ActionKind, Difficulty, PlayerKind
+from latice.ai import ActionKind, Difficulty, PlayerKind
 from latice.board import Board
-from latice.game import Game, Payment
+from latice.game import EndReason, Game, Payment
 from latice.game_factory import SetupKind, create_game
 from latice.player import Player
-from latice.scoring import ScoringMode
+from latice.scoring import ScoringMode, score_placement
 from latice.tiles import WIND_TILE, Color, Shape, Tile
 
 
@@ -106,9 +107,8 @@ def test_computer_drives_full_turn_in_every_setup(setup, difficulty, player_coun
     actions = drive_turn(game)
 
     assert actions
-    assert all(isinstance(action, Action) for action in actions)
     assert game.game_over or game.current_player_index == 1 % player_count
-    assert actions[-1].kind in (ActionKind.END_TURN,) or game.game_over
+    assert actions[-1].kind is ActionKind.END_TURN or game.game_over
 
 
 def paid_placement_fixture(difficulty):
@@ -141,12 +141,14 @@ def test_computer_pays_for_extra_placement_with_valid_payment(difficulty):
     assert paid.kind is ActionKind.PLACE
     assert isinstance(paid.payment, Payment)
     paid.apply(game)
+    award = score_placement(game.board, paid.pos, game.mode)
     if paid.payment is Payment.SUNSTONE:
-        assert game.current_player.sunstones == before_sun - 1 + 0 or (
-            game.current_player.sunstones >= before_sun - 1
-        )
+        assert game.current_player.sunstones == before_sun - 1 + award.sunstones
+        assert game.current_player.halfstones == before_half + award.halfstones
     else:
-        assert game.current_player.halfstones >= before_half - 2
+        assert paid.payment is Payment.HALFSTONES
+        assert game.current_player.sunstones == before_sun + award.sunstones
+        assert game.current_player.halfstones == before_half - 2 + award.halfstones
 
 
 def wind_enabling_board():
@@ -184,7 +186,8 @@ def test_computer_uses_free_move_after_wind(difficulty):
 
 
 @pytest.mark.parametrize("difficulty", list(Difficulty))
-def test_computer_exchanges_with_no_placement_capped_by_pool(difficulty):
+@pytest.mark.parametrize("seed", [0, 1, 31, 56, 86])
+def test_computer_exchanges_with_no_placement_capped_by_pool(difficulty, seed):
     board = Board()
     board.seed((0, 0), Tile(Color.RED, Shape.FEATHER))
     player = Player(
@@ -194,7 +197,9 @@ def test_computer_exchanges_with_no_placement_capped_by_pool(difficulty):
         kind=PlayerKind.COMPUTER,
     )
     other = Player("Human", pool=[feather_tile()], rack=[feather_tile()])
-    game = computer_game([player, other], board, difficulty=difficulty)
+    game = computer_game(
+        [player, other], board, difficulty=difficulty, seed=seed
+    )
 
     action = game.ai.next_action()
 
@@ -248,6 +253,39 @@ def test_normal_buys_wind_when_purchase_enables_placement():
     wind.apply(game)
     place = game.ai.next_action()
     assert place.kind is ActionKind.PLACE
+
+
+@pytest.mark.parametrize("difficulty", [Difficulty.NORMAL, Difficulty.HARD])
+def test_computer_buys_wind_for_immediate_win(difficulty):
+    player = Player(
+        "Computer 1",
+        pool=[],
+        rack=[Tile(Color.RED, Shape.FLOWER)],
+        sunstones=5,
+        kind=PlayerKind.COMPUTER,
+    )
+    other = Player("Human", pool=[feather_tile()], rack=[feather_tile()])
+    game = computer_game(
+        [player, other],
+        wind_enabling_board(),
+        difficulty=difficulty,
+    )
+    game._wind_discard.append(WIND_TILE)
+
+    action = game.ai.next_action()
+    assert action.kind is ActionKind.BUY_WIND
+    action.apply(game)
+    wind = game.ai.next_action()
+    assert wind.kind is ActionKind.PLAY_WIND
+    wind.apply(game)
+    place = game.ai.next_action()
+    assert place.kind is ActionKind.PLACE
+    place.apply(game)
+
+    assert game.game_over
+    assert game.outcome is not None
+    assert game.outcome.winner is player
+    assert game.outcome.reason is EndReason.IMMEDIATE_WIN
 
 
 def test_easy_never_buys_wind_even_when_purchase_enables_placement():
@@ -360,17 +398,20 @@ def test_normal_takes_best_immediate_award_placement():
 
 def hard_position_fixture():
     board = Board()
-    board.seed((4, 4), Tile(Color.RED, Shape.FEATHER))
-    board.seed((4, 6), Tile(Color.RED, Shape.BIRD))
-    board.seed((5, 5), Tile(Color.NAVY, Shape.TURTLE))
+    board.seed((1, 1), Tile(Color.YELLOW, Shape.DOLPHIN))
+    board.seed((1, 0), Tile(Color.GREEN, Shape.TURTLE))
     player = Player(
         "Computer 1",
-        pool=[Tile(Color.GREEN, Shape.TURTLE)],
-        rack=[Tile(Color.RED, Shape.TURTLE)] * 2,
+        pool=[],
+        rack=[
+            Tile(Color.TEAL, Shape.FLOWER),
+            Tile(Color.GREEN, Shape.FLOWER),
+        ],
         sunstones=1,
+        halfstones=2,
         kind=PlayerKind.COMPUTER,
     )
-    other = Player("Human", pool=[feather_tile()], rack=[feather_tile()])
+    other = Player("Human", pool=[], rack=[Tile(Color.YELLOW, Shape.TURTLE)])
     return [player, other], board
 
 
@@ -381,7 +422,8 @@ def test_normal_picks_immediate_award_in_hard_fixture():
     action = game.ai.next_action()
 
     assert action.kind is ActionKind.PLACE
-    assert action.pos == (4, 5)
+    assert action.index == 1
+    assert action.pos == (0, 0)
 
 
 def test_hard_takes_best_resulting_position_over_immediate_award():
@@ -391,7 +433,45 @@ def test_hard_takes_best_resulting_position_over_immediate_award():
     action = game.ai.next_action()
 
     assert action.kind is ActionKind.PLACE
-    assert action.pos != (4, 5)
+    assert action.index == 1
+    assert action.pos == (2, 0)
+
+
+def test_hard_wind_heavy_decision_bounds_deepcopy_work(monkeypatch):
+    board = Board()
+    red_turtle = Tile(Color.RED, Shape.TURTLE)
+    for row in range(1, 6):
+        for col in range(0, 8):
+            board.seed((row, col), red_turtle)
+    unplaceable = [
+        Tile(Color.GREEN, Shape.FEATHER),
+        Tile(Color.TEAL, Shape.DOLPHIN),
+    ]
+    player = Player(
+        "Computer 1",
+        pool=list(unplaceable),
+        rack=[WIND_TILE, WIND_TILE, WIND_TILE, *unplaceable],
+        sunstones=1,
+        halfstones=2,
+        kind=PlayerKind.COMPUTER,
+    )
+    other = Player("Human", pool=[feather_tile()], rack=[feather_tile()])
+    game = computer_game([player, other], board, difficulty=Difficulty.HARD)
+    game._turn_placements = 1
+    original_deepcopy = copy.deepcopy
+    calls = 0
+
+    def counting_deepcopy(value, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original_deepcopy(value, *args, **kwargs)
+
+    monkeypatch.setattr(copy, "deepcopy", counting_deepcopy)
+
+    action = game.ai.next_action()
+
+    assert action is not None
+    assert calls <= 60
 
 
 def test_seeded_game_repeats_computer_action_sequence():

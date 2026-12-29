@@ -4,6 +4,7 @@ from collections import Counter
 import pytest
 from support import CountingSequence
 
+from latice.ai import Difficulty, PlayerKind
 from latice.board import Board
 from latice.clock import (
     ChessClock,
@@ -489,8 +490,6 @@ def test_create_game_allows_turn_timer_for_two_to_four_players(player_count):
 
 
 def test_create_game_defaults_to_all_human_normal_difficulty():
-    from latice.ai import Difficulty, PlayerKind
-
     game = create_game(["Alice", "Bob"], 0, seed=1)
 
     assert [player.kind for player in game.players] == [
@@ -501,8 +500,6 @@ def test_create_game_defaults_to_all_human_normal_difficulty():
 
 
 def test_create_game_sets_kinds_and_difficulty():
-    from latice.ai import Difficulty, PlayerKind
-
     game = create_game(
         ["Alice", "Bob", "Cara"],
         1,

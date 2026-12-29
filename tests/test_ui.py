@@ -8891,9 +8891,6 @@ def test_setup_start_passes_kinds_and_difficulty_in_config():
 
 
 def test_default_starter_propagates_kinds_and_difficulty_to_game_and_series():
-    from latice.ai import Difficulty as EngineDifficulty
-    from latice.ai import PlayerKind as EnginePlayerKind
-
     game = app_module.default_starter(
         default_config(
             kinds=(SetupPlayerKind.COMPUTER, SetupPlayerKind.HUMAN),
@@ -8901,10 +8898,10 @@ def test_default_starter_propagates_kinds_and_difficulty_to_game_and_series():
         )
     )
     assert [player.kind for player in game.players] == [
-        EnginePlayerKind.COMPUTER,
-        EnginePlayerKind.HUMAN,
+        PlayerKind.COMPUTER,
+        PlayerKind.HUMAN,
     ]
-    assert game.difficulty is EngineDifficulty.EASY
+    assert game.difficulty is Difficulty.EASY
 
     series = app_module.default_starter(
         default_config(
@@ -8917,10 +8914,10 @@ def test_default_starter_propagates_kinds_and_difficulty_to_game_and_series():
     assert isinstance(series, MatchSeries)
     first = series.current_game
     assert [player.kind for player in first.players] == [
-        EnginePlayerKind.COMPUTER,
-        EnginePlayerKind.HUMAN,
+        PlayerKind.COMPUTER,
+        PlayerKind.HUMAN,
     ]
-    assert first.difficulty is EngineDifficulty.HARD
+    assert first.difficulty is Difficulty.HARD
     for player in first.players:
         player.pool.clear()
         player.rack.clear()
@@ -8928,10 +8925,10 @@ def test_default_starter_propagates_kinds_and_difficulty_to_game_and_series():
     series.advance()
     second = series.current_game
     assert [player.kind for player in second.players] == [
-        EnginePlayerKind.COMPUTER,
-        EnginePlayerKind.HUMAN,
+        PlayerKind.COMPUTER,
+        PlayerKind.HUMAN,
     ]
-    assert second.difficulty is EngineDifficulty.HARD
+    assert second.difficulty is Difficulty.HARD
 
 
 def test_setup_plain_layout_places_toggles_and_difficulty_without_overlap():

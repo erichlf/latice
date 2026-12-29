@@ -27,9 +27,7 @@ def default_starter(config: SetupConfig) -> object:
 
     setup = SetupKind[config.board.name]
     timed = TimedMode[config.timed.name]
-    kinds = tuple(PlayerKind[kind.name] for kind in (config.kinds or ()))
-    if not kinds:
-        kinds = None
+    kinds = tuple(PlayerKind[kind.name] for kind in config.kinds)
     difficulty = Difficulty[config.difficulty.name]
     if config.match is SetupMatch.SINGLE:
         return create_game(
