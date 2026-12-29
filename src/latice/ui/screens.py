@@ -420,6 +420,18 @@ class GameStartPayload:
     series: object | None = None
 
 
+def _arrow_delta(event: pygame.event.Event) -> int | None:
+    if event.key in (pygame.K_LEFT, pygame.K_UP):
+        return -1
+    if event.key in (pygame.K_RIGHT, pygame.K_DOWN):
+        return 1
+    return None
+
+
+def _cycle_option[T](options: Sequence[T], current: T, delta: int) -> T:
+    return options[(options.index(current) + delta) % len(options)]
+
+
 def _unpack_starter_result(
     config: SetupConfig, result: object
 ) -> tuple[object, object | None]:
@@ -1333,50 +1345,37 @@ class SetupScreen(Screen):
             if event.key in (pygame.K_RETURN, pygame.K_SPACE):
                 self._advance_focus()
                 return
-            if event.key in (pygame.K_LEFT, pygame.K_UP):
-                delta = -1
-            elif event.key in (pygame.K_RIGHT, pygame.K_DOWN):
-                delta = 1
-            else:
+            delta = _arrow_delta(event)
+            if delta is None:
                 return
             slot = int(self.focused_control.removeprefix("kind_"))
-            options = PLAYER_KIND_OPTIONS
-            current = self._get_kind(slot)
             self._set_kind(
                 slot,
-                options[(options.index(current) + delta) % len(options)],
+                _cycle_option(PLAYER_KIND_OPTIONS, self._get_kind(slot), delta),
             )
         elif self.focused_control == "difficulty":
             if event.key in (pygame.K_RETURN, pygame.K_SPACE):
                 self._advance_focus()
                 return
-            if event.key in (pygame.K_LEFT, pygame.K_UP):
-                delta = -1
-            elif event.key in (pygame.K_RIGHT, pygame.K_DOWN):
-                delta = 1
-            else:
+            delta = _arrow_delta(event)
+            if delta is None:
                 return
-            options = DIFFICULTY_OPTIONS
             self._set_difficulty(
-                options[
-                    (options.index(self.difficulty) + delta) % len(options)
-                ]
+                _cycle_option(DIFFICULTY_OPTIONS, self.difficulty, delta)
             )
         elif self.focused_control in _MODE_GROUPS_BY_CONTROL:
             if event.key in (pygame.K_RETURN, pygame.K_SPACE):
                 self._advance_focus()
                 return
-            if event.key in (pygame.K_LEFT, pygame.K_UP):
-                delta = -1
-            elif event.key in (pygame.K_RIGHT, pygame.K_DOWN):
-                delta = 1
-            else:
+            delta = _arrow_delta(event)
+            if delta is None:
                 return
             group = _MODE_GROUPS_BY_CONTROL[self.focused_control]
-            options = group.options
-            selected = getattr(self, group.attribute)
             self._set_mode(
-                group, options[(options.index(selected) + delta) % len(options)]
+                group,
+                _cycle_option(
+                    group.options, getattr(self, group.attribute), delta
+                ),
             )
         elif self.focused_control == "start":
             if event.key in (pygame.K_RETURN, pygame.K_SPACE):

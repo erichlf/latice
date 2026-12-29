@@ -4,7 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum, auto
 
-from latice.ai import ComputerPlayer, Difficulty
+from latice.ai import ComputerPlayer, Difficulty, PlayerKind
 from latice.board import BOARD_SIZE, Board
 from latice.clock import ChessClock, TurnTimer
 from latice.player import Player
@@ -91,6 +91,8 @@ class Game:
         self._mode = mode
         self._turn_placements = 0
         self._free_moves = 0
+        self._turn_had_progress = False
+        self._no_progress_turns = 0
         self._outcome: Outcome | None = None
         self._wind_discard: list[Tile] = []
         self._clock = clock
@@ -208,6 +210,7 @@ class Game:
         player.sunstones += award.sunstones
         player.halfstones += award.halfstones
         self._turn_placements += 1
+        self._turn_had_progress = True
         if not player.pool and not player.rack:
             self._outcome = Outcome(player, EndReason.IMMEDIATE_WIN)
             self._stop_clock_at_win()
@@ -246,6 +249,7 @@ class Game:
         self._board.shift(source, dest)
         self._turn_placements += 1
         self._free_moves += 1
+        self._turn_had_progress = True
         if not player.pool and not player.rack:
             self._outcome = Outcome(player, EndReason.IMMEDIATE_WIN)
             self._stop_clock_at_win()
@@ -289,6 +293,7 @@ class Game:
         player.rack[:] = new_rack
         player.pool[:] = new_pool
         self._turn_placements += 1
+        self._turn_had_progress = True
 
     def buy_back_wind(self) -> None:
         if self._outcome is not None:
@@ -305,6 +310,7 @@ class Game:
             raise ValueError("insufficient sunstones")
         player.sunstones -= cost
         player.rack.append(self._wind_discard.pop())
+        self._turn_had_progress = True
 
     def _placement_tile(
         self,
@@ -456,10 +462,25 @@ class Game:
             member.sunstones = min(member.sunstones, 3)
         self._turn_placements = 0
         self._free_moves = 0
+        if self._turn_had_progress:
+            self._no_progress_turns = 0
+        else:
+            self._no_progress_turns += 1
+        self._turn_had_progress = False
         player = self.current_player
         while len(player.rack) < 5 and player.pool:
             player.rack.append(player.pool.pop())
-        if all(not self.has_legal_action(member) for member in self._players):
+        # Computer players decline legal wind shifts that do not enable a
+        # placement, so a full round of passes would repeat forever.
+        stalled = (
+            self._no_progress_turns >= len(self._players)
+            and any(
+                member.kind is PlayerKind.COMPUTER for member in self._players
+            )
+        )
+        if stalled or all(
+            not self.has_legal_action(member) for member in self._players
+        ):
             counts = [member.remaining_tiles for member in self._players]
             lowest = min(counts)
             lowest_players = [

@@ -7,13 +7,16 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from typing import TYPE_CHECKING
 
-from latice.board import BOARD_SIZE
+from latice.board import BOARD_SIZE, Board
 from latice.scoring import NEIGHBOR_OFFSETS, ScoringMode, award_for_matches
 from latice.tiles import Tile
 
 if TYPE_CHECKING:
     from latice.game import Game, Payment
 
+# Hard deep-copies the game per candidate; cap simulated follow-ups so an
+# unbounded chain of free moves, shifts, or wind purchases cannot stall the
+# UI thread. Four is enough to cover buying/playing wind and a free placement.
 _HARD_MAX_FOLLOW_UPS = 4
 
 
@@ -29,6 +32,31 @@ def _matches_all(tile: Tile, neighbors: list[Tile]) -> bool:
     return bool(neighbors) and all(
         tile.matches(neighbor) for neighbor in neighbors
     )
+
+
+def _matches_any(tiles: list[Tile], neighbors: list[Tile]) -> bool:
+    return any(_matches_all(tile, neighbors) for tile in tiles)
+
+
+def _neighbor_tiles_after_shift(
+    board: Board,
+    pos: tuple[int, int],
+    source: tuple[int, int],
+    dest: tuple[int, int],
+    moved_tile: Tile,
+) -> list[Tile]:
+    """Return neighbours at pos with moved_tile shifted from source to dest."""
+    neighbor_tiles = []
+    for neighbor in _neighbors(pos):
+        if neighbor == dest:
+            tile = moved_tile
+        elif neighbor == source:
+            tile = None
+        else:
+            tile = board.tile_at(neighbor)
+        if tile is not None:
+            neighbor_tiles.append(tile)
+    return neighbor_tiles
 
 
 class Difficulty(Enum):
@@ -257,6 +285,13 @@ class ComputerPlayer:
         game: Game,
         shifts: list[tuple[tuple[int, int], tuple[int, int]]],
     ) -> list[tuple[tuple[int, int], tuple[int, int]]]:
+        """Return shifts that leave at least one rack tile placeable.
+
+        Only empty squares next to source or dest can have their neighbour
+        tiles changed by a shift, so a placeable square outside that affected
+        set stays placeable. Inside it, legality is checked from hypothetical
+        neighbour tiles instead of deep-copying the game per shift.
+        """
         board = game.board
         tiles = [
             tile for tile in game.current_player.rack if not tile.is_wind
@@ -272,9 +307,7 @@ class ComputerPlayer:
                 for neighbor in _neighbors(pos)
                 if (tile := board.tile_at(neighbor)) is not None
             ]
-            if any(
-                _matches_all(tile, neighbor_tiles) for tile in tiles
-            ):
+            if _matches_any(tiles, neighbor_tiles):
                 original_placeable.add(pos)
         enabled = []
         for source, dest in shifts:
@@ -292,19 +325,10 @@ class ComputerPlayer:
                     continue
                 if pos != source and pos not in empty_set:
                     continue
-                neighbor_tiles = []
-                for neighbor in _neighbors(pos):
-                    if neighbor == dest:
-                        neighbor_tile = moved_tile
-                    elif neighbor == source:
-                        neighbor_tile = None
-                    else:
-                        neighbor_tile = board.tile_at(neighbor)
-                    if neighbor_tile is not None:
-                        neighbor_tiles.append(neighbor_tile)
-                if any(
-                    _matches_all(tile, neighbor_tiles) for tile in tiles
-                ):
+                neighbor_tiles = _neighbor_tiles_after_shift(
+                    board, pos, source, dest, moved_tile
+                )
+                if _matches_any(tiles, neighbor_tiles):
                     enabled.append((source, dest))
                     break
         return enabled
@@ -443,6 +467,8 @@ class ComputerPlayer:
                         break
                     follow_up.apply(sim)
                     follow_ups += 1
+                    # Placements already dominate leaf_rank; stopping here
+                    # bounds deep-copy work on chains of free moves.
                     if follow_up.kind is ActionKind.PLACE:
                         break
             except (TypeError, ValueError):

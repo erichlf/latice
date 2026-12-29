@@ -17,6 +17,7 @@ from latice.assets import AssetLoader
 from latice.board import SUN_SQUARES, Board
 from latice.clock import ChessClock, ChessPreset, TurnTimer
 from latice.game import EndReason, Game, Outcome, Payment
+from latice.game_factory import SetupKind, create_game
 from latice.match import MatchKind, MatchSeries
 from latice.player import Player
 from latice.scoring import ScoringMode
@@ -9177,6 +9178,37 @@ def test_game_screen_all_computer_game_reaches_overlay_through_updates():
     assert new_button.enabled is False
     click_center(screen, return_button.rect)
     assert switches == [(ScreenId.SETUP, None)]
+
+
+@pytest.mark.parametrize(
+    ("setup", "difficulty", "seeds"),
+    [
+        pytest.param(SetupKind.STANDARD, Difficulty.NORMAL, (1, 4, 5), id="normal"),
+        pytest.param(SetupKind.SPIKE, Difficulty.HARD, (3, 0, 1), id="hard"),
+    ],
+)
+def test_game_screen_all_computer_games_terminate_through_updates(
+    setup, difficulty, seeds
+):
+    screen, _theme, _assets, _switches = make_render_screen()
+    for seed in seeds:
+        game = create_game(
+            [f"Computer {index + 1}" for index in range(4)],
+            0,
+            seed=seed,
+            setup=setup,
+            kinds=[PlayerKind.COMPUTER] * 4,
+            difficulty=difficulty,
+        )
+        screen.enter(game)
+
+        for _ in range(500):
+            screen.update(0.6)
+            if game.game_over:
+                break
+
+        assert game.game_over, (setup, difficulty, seed)
+        assert screen._overlay_visible()
 
 
 def test_game_screen_computer_status_uses_display_name():
