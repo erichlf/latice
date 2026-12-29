@@ -34,10 +34,10 @@ from latice.ui.screens import (
     GameScreen,
     GameStartPayload,
     OverlayAction,
+    PanelAction,
     PendingExchange,
     PendingPlacement,
     PendingWindAction,
-    PanelAction,
     ResultScreen,
     Screen,
     SetupBoard,
@@ -1090,9 +1090,7 @@ def make_invalid_payload(case):
         stub.buy_back_wind = None
     elif case == "missing-can-buy-back-wind":
         stub.can_buy_back_wind = None
-    elif case == "missing-undo":
-        stub.undo = None
-    elif case == "non-callable-undo":
+    elif case in ("missing-undo", "non-callable-undo"):
         stub.undo = None
     elif case == "missing-can-undo":
         del stub.can_undo

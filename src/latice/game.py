@@ -205,7 +205,7 @@ class Game:
         self._restore_snapshot(self._history.pop())
         return True
 
-    def __deepcopy__(self, memo: dict[int, object]) -> Game:
+    def __deepcopy__(self, memo: dict[int, object]) -> "Game":
         clone = self.__class__.__new__(self.__class__)
         memo[id(self)] = clone
         for attr, value in self.__dict__.items():
