@@ -2,9 +2,10 @@
 
 [![CI](https://github.com/erichlf/latice/actions/workflows/ci.yml/badge.svg)](https://github.com/erichlf/latice/actions/workflows/ci.yml)
 
-Pygame-ce implementation of the Latice board game for 2 to 4 local players on
-one computer. The [Latice how-to-play page](https://latice.com/how-to-play) is
-further reading on the game's matching, stones, and wind tiles.
+Pygame-ce implementation of the Latice board game for 2 to 4 players on one
+computer, with any mix of human and computer players. The [Latice how-to-play
+page](https://latice.com/how-to-play) is further reading on the game's matching,
+stones, and wind tiles.
 
 ## Requirements and installation
 
@@ -25,6 +26,11 @@ open the setup screen.
 
 | Group | Option | Details |
 | --- | --- | --- |
+| Player slot | Human | You control that player slot. |
+| Player slot | Computer | The game plays full legal turns for that slot automatically. Computer slots are named Computer 1, Computer 2, and so on in slot order. |
+| Computer difficulty | Easy | Random legal placement, with no paid extra moves, wind plays, or wind buys. |
+| Computer difficulty | Normal | Best immediate placement, paid extra placements, and wind plays or exchanges when they help. |
+| Computer difficulty | Hard | Looks ahead at the resulting position for placements, wind plays, exchanges, and stone spending. |
 | Board setup | Standard | Empty board. |
 | Board setup | Tournament-style | Empty board, with color and wind tiles dealt evenly. |
 | Board setup | Kiddie | No wind tiles, one move per turn. |
@@ -42,13 +48,23 @@ open the setup screen.
 
 Chess clocks require exactly 2 players.
 
+On the setup screen, each player slot has an independent Human or Computer
+toggle, so any mix is allowed, including all computer players. Computer slots
+show automatic names (Computer 1, Computer 2, and so on) and their name fields
+are disabled; switching a slot back to Human restores the human name typed
+before. One Difficulty control sets Easy, Normal, or Hard for every computer
+player in the game, and defaults to Normal. It has no effect when every slot is
+Human.
+
 ## Controls
 
 On the setup screen, Tab and Shift+Tab move focus, arrow keys change the
 focused setting, and Enter or Space advances focus or presses Start. In a game,
 click a rack tile and then a board square, or drag a rack tile onto a board
 square. The action panel has End Turn, Exchange, and Buy Wind. Right-click or
-Esc cancels the current selection or mode.
+Esc cancels the current selection or mode. During a computer player's turn,
+game mouse and keyboard input is ignored while the computer plays its legal
+actions automatically about every 0.6 seconds.
 
 See [PLAYER_GUIDE.md](PLAYER_GUIDE.md) for how to play and all controls.
 

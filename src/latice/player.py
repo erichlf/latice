@@ -2,6 +2,7 @@ import random
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from latice.ai import PlayerKind
 from latice.tiles import Tile, build_deck, shuffle
 
 
@@ -12,8 +13,14 @@ class Player:
     rack: list[Tile] = field(default_factory=list)
     sunstones: int = 0
     halfstones: int = 0
+    kind: PlayerKind = PlayerKind.HUMAN
 
     def __setattr__(self, attr: str, value: object) -> None:
+        if attr == "kind":
+            if not isinstance(value, PlayerKind):
+                raise TypeError("kind must be a PlayerKind")
+            object.__setattr__(self, attr, value)
+            return
         if attr == "name":
             if not isinstance(value, str):
                 raise TypeError("name must be a str")

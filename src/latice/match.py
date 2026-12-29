@@ -4,6 +4,7 @@ import random
 from enum import Enum, auto
 from typing import TYPE_CHECKING
 
+from latice.ai import Difficulty, PlayerKind
 from latice.clock import TimedMode
 from latice.game_factory import SetupKind, create_game
 
@@ -28,22 +29,30 @@ class MatchSeries:
         seed: int | None = None,
         setup: SetupKind = SetupKind.STANDARD,
         timed: TimedMode = TimedMode.NONE,
+        kinds: Sequence[PlayerKind] | None = None,
+        difficulty: Difficulty = Difficulty.NORMAL,
     ) -> None:
         if not isinstance(kind, MatchKind):
             raise TypeError("kind must be a MatchKind")
         if not isinstance(timed, TimedMode):
             raise TypeError("timed must be a TimedMode")
+        if not isinstance(difficulty, Difficulty):
+            raise TypeError("difficulty must be a Difficulty")
         self._kind = kind
         self._master_rng = random.Random(seed) if seed is not None else random.Random()
         self._first_player_index = first_player_index
         self._setup = setup
         self._timed = timed
+        self._kinds = tuple(kinds) if kinds is not None else None
+        self._difficulty = difficulty
         game = create_game(
             names,
             first_player_index,
             self._master_rng.getrandbits(64),
             setup,
             timed,
+            self._kinds,
+            difficulty,
         )
         self._names = tuple(player.name for player in game.players)
         self._wins = {name: 0 for name in self._names}
@@ -61,6 +70,8 @@ class MatchSeries:
             derived_seed,
             self._setup,
             self._timed,
+            self._kinds,
+            self._difficulty,
         )
 
     @property

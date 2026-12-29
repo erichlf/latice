@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from typing import TYPE_CHECKING
 
+from latice.ai import Difficulty, PlayerKind
 from latice.clock import TimedMode
 
 if TYPE_CHECKING:
@@ -163,6 +164,8 @@ def create_game(
     seed: int | None = None,
     setup: SetupKind = SetupKind.STANDARD,
     timed: TimedMode = TimedMode.NONE,
+    kinds: Sequence[PlayerKind] | None = None,
+    difficulty: Difficulty = Difficulty.NORMAL,
 ) -> Game:
     # Deferred: UI imports latice.game_factory and its import-boundary test
     # requires no rules modules loaded eagerly.
@@ -180,9 +183,25 @@ def create_game(
         raise TypeError("setup must be a SetupKind")
     if not isinstance(timed, TimedMode):
         raise TypeError("timed must be a TimedMode")
+    if not isinstance(difficulty, Difficulty):
+        raise TypeError("difficulty must be a Difficulty")
     rng = random.Random(seed)
     stripped_names = _validate_setup(names, rng)
     _validate_first_player_index(first_player_index, len(stripped_names))
+    if kinds is None:
+        normalized_kinds = tuple(
+            PlayerKind.HUMAN for _ in stripped_names
+        )
+    else:
+        if isinstance(kinds, (str, bytes)) or not isinstance(kinds, Sequence):
+            raise TypeError("kinds must be a sequence of PlayerKind")
+        normalized_kinds = tuple(kinds)
+        if len(normalized_kinds) != len(stripped_names):
+            raise ValueError("kinds must match player count")
+        if not all(
+            isinstance(kind, PlayerKind) for kind in normalized_kinds
+        ):
+            raise TypeError("kinds must contain only PlayerKind values")
     if (
         timed in (TimedMode.REGULATION, TimedMode.BLITZ, TimedMode.BULLET)
         and len(stripped_names) != 2
@@ -203,6 +222,15 @@ def create_game(
     else:
         board, players = _preset_setup(stripped_names, rng, first_player_index, setup)
         mode = ScoringMode.STANDARD
+    for player, kind in zip(players, normalized_kinds):
+        player.kind = kind
     return Game(
-        board, players, first_player_index, rng, mode, timed.make_clock()
+        board,
+        players,
+        first_player_index,
+        rng,
+        mode,
+        timed.make_clock(),
+        difficulty=difficulty,
+        ai_rng=random.Random(seed),
     )

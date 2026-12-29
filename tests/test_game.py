@@ -4,6 +4,7 @@ from dataclasses import FrozenInstanceError, fields
 
 import pytest
 
+from latice.ai import PlayerKind
 from latice.board import Board
 from latice.game import EndReason, Game, Outcome, Payment
 from latice.player import Player
@@ -828,6 +829,27 @@ def test_forced_pass_tie():
     assert game.game_over is True
     assert game.current_player is alice
     assert game.current_player_index == 0
+
+
+def test_forced_pass_after_exchange_only_round_with_computer():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Computer 1",
+        pool=[WIND_TILE],
+        rack=[WIND_TILE],
+        kind=PlayerKind.COMPUTER,
+    )
+    bob = Player("Bob", pool=[WIND_TILE], rack=[WIND_TILE])
+    game = Game(board, [alice, bob], 0, rng=FixedShuffleRandom())
+
+    game.exchange_tiles([0])
+    game.end_turn()
+    assert game.outcome is None
+
+    game.exchange_tiles([0])
+    game.end_turn()
+    assert game.outcome == Outcome(None, EndReason.FORCED_PASS)
 
 
 def test_non_empty_pool_blocks_forced_pass():

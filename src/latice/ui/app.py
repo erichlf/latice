@@ -20,12 +20,15 @@ MIN_WINDOW_SIZE = (800, 600)
 
 
 def default_starter(config: SetupConfig) -> object:
+    from latice.ai import Difficulty, PlayerKind
     from latice.clock import TimedMode
     from latice.game_factory import SetupKind, create_game
     from latice.match import MatchKind, MatchSeries
 
     setup = SetupKind[config.board.name]
     timed = TimedMode[config.timed.name]
+    kinds = tuple(PlayerKind[kind.name] for kind in config.kinds)
+    difficulty = Difficulty[config.difficulty.name]
     if config.match is SetupMatch.SINGLE:
         return create_game(
             config.names,
@@ -33,6 +36,8 @@ def default_starter(config: SetupConfig) -> object:
             seed=config.seed,
             setup=setup,
             timed=timed,
+            kinds=kinds,
+            difficulty=difficulty,
         )
     kind = {
         SetupMatch.NORMAL: MatchKind.NORMAL,
@@ -45,6 +50,8 @@ def default_starter(config: SetupConfig) -> object:
         seed=config.seed,
         setup=setup,
         timed=timed,
+        kinds=kinds,
+        difficulty=difficulty,
     )
 
 

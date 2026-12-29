@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum, auto
 
+from latice.ai import ComputerPlayer, Difficulty, PlayerKind
 from latice.board import BOARD_SIZE, Board
 from latice.clock import ChessClock, TurnTimer
 from latice.player import Player
@@ -48,6 +49,8 @@ class Game:
         mode: ScoringMode = ScoringMode.STANDARD,
         clock: TurnTimer | ChessClock | None = None,
         time_source: Callable[[], float] | None = None,
+        difficulty: Difficulty = Difficulty.NORMAL,
+        ai_rng: random.Random | None = None,
     ) -> None:
         if not isinstance(board, Board):
             raise TypeError("board must be a Board")
@@ -77,6 +80,10 @@ class Game:
             raise ValueError("time_source requires a clock")
         if isinstance(clock, ChessClock) and len(players) != 2:
             raise ValueError("chess clock requires exactly two players")
+        if not isinstance(difficulty, Difficulty):
+            raise TypeError("difficulty must be a Difficulty")
+        if ai_rng is not None and not isinstance(ai_rng, random.Random):
+            raise TypeError("ai_rng must be a random.Random or None")
         self._board = board
         self._players = list(players)
         self._current_index = first_player_index
@@ -84,9 +91,13 @@ class Game:
         self._mode = mode
         self._turn_placements = 0
         self._free_moves = 0
+        self._turn_had_progress = False
+        self._no_progress_turns = 0
         self._outcome: Outcome | None = None
         self._wind_discard: list[Tile] = []
         self._clock = clock
+        self._difficulty = difficulty
+        self._ai = ComputerPlayer(self, difficulty, ai_rng)
         self._time_source: Callable[[], float] | None = None
         if clock is not None:
             source = time_source if time_source is not None else time.monotonic
@@ -106,6 +117,18 @@ class Game:
     @property
     def clock(self) -> TurnTimer | ChessClock | None:
         return self._clock
+
+    @property
+    def difficulty(self) -> Difficulty:
+        return self._difficulty
+
+    @property
+    def ai(self) -> ComputerPlayer:
+        return self._ai
+
+    @property
+    def mode(self) -> ScoringMode:
+        return self._mode
 
     @property
     def players(self) -> list[Player]:
@@ -187,6 +210,7 @@ class Game:
         player.sunstones += award.sunstones
         player.halfstones += award.halfstones
         self._turn_placements += 1
+        self._turn_had_progress = True
         if not player.pool and not player.rack:
             self._outcome = Outcome(player, EndReason.IMMEDIATE_WIN)
             self._stop_clock_at_win()
@@ -225,6 +249,7 @@ class Game:
         self._board.shift(source, dest)
         self._turn_placements += 1
         self._free_moves += 1
+        self._turn_had_progress = True
         if not player.pool and not player.rack:
             self._outcome = Outcome(player, EndReason.IMMEDIATE_WIN)
             self._stop_clock_at_win()
@@ -284,6 +309,7 @@ class Game:
             raise ValueError("insufficient sunstones")
         player.sunstones -= cost
         player.rack.append(self._wind_discard.pop())
+        self._turn_had_progress = True
 
     def _placement_tile(
         self,
@@ -373,6 +399,12 @@ class Game:
             raise TypeError("payment must be a Payment")
         return payment in self.available_payments()
 
+    @staticmethod
+    def payment_preference(payment: Payment) -> int:
+        if not isinstance(payment, Payment):
+            raise TypeError("payment must be a Payment")
+        return 0 if payment is Payment.HALFSTONES else 1
+
     def has_legal_action(self, player: Player) -> bool:
         if not isinstance(player, Player):
             raise TypeError("player must be a Player")
@@ -429,10 +461,26 @@ class Game:
             member.sunstones = min(member.sunstones, 3)
         self._turn_placements = 0
         self._free_moves = 0
+        if self._turn_had_progress:
+            self._no_progress_turns = 0
+        else:
+            self._no_progress_turns += 1
+        self._turn_had_progress = False
         player = self.current_player
         while len(player.rack) < 5 and player.pool:
             player.rack.append(player.pool.pop())
-        if all(not self.has_legal_action(member) for member in self._players):
+        # Exchanges and passes do not count as progress; computer players
+        # decline wind shifts that do not enable a placement, so a full round
+        # without a placement, wind play, or wind purchase would repeat forever.
+        stalled = (
+            self._no_progress_turns >= len(self._players)
+            and any(
+                member.kind is PlayerKind.COMPUTER for member in self._players
+            )
+        )
+        if stalled or all(
+            not self.has_legal_action(member) for member in self._players
+        ):
             counts = [member.remaining_tiles for member in self._players]
             lowest = min(counts)
             lowest_players = [
