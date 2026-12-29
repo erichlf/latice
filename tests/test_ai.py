@@ -467,11 +467,13 @@ def test_hard_wind_heavy_decision_bounds_deepcopy_work(monkeypatch):
         return original_deepcopy(value, *args, **kwargs)
 
     monkeypatch.setattr(copy, "deepcopy", counting_deepcopy)
+    rng_state = game._rng.getstate()
 
     action = game.ai.next_action()
 
     assert action is not None
     assert calls <= 60
+    assert game._rng.getstate() == rng_state
 
 
 def test_seeded_game_repeats_computer_action_sequence():
@@ -492,3 +494,151 @@ def test_seeded_game_repeats_computer_action_sequence():
         return actions
 
     assert run(99) == run(99)
+
+
+def test_undo_restores_computer_rng_and_repeats_choice():
+    player = Player(
+        "Computer 1",
+        pool=[feather_tile(Color.YELLOW)],
+        rack=[
+            feather_tile(Color.RED),
+            Tile(Color.RED, Shape.TURTLE),
+        ],
+        kind=PlayerKind.COMPUTER,
+    )
+    other = Player("Human", pool=[feather_tile()], rack=[feather_tile()])
+    game = Game(
+        Board(),
+        [player, other],
+        0,
+        difficulty=Difficulty.EASY,
+        ai_rng=random.Random(7),
+    )
+
+    first = game.ai.next_action()
+    assert first is not None
+    first.apply(game)
+    assert game.can_undo is True
+    assert game.undo() is True
+    assert game.can_undo is False
+    assert game.board.empty_squares() == [
+        (row, col) for row in range(9) for col in range(9)
+    ]
+
+    second = game.ai.next_action()
+    assert second == first
+    second.apply(game)
+    assert game.board.tile_at(first.pos) == Tile(Color.RED, Shape.TURTLE)
+    assert player.rack == [feather_tile(Color.RED)]
+
+
+def test_hard_lookahead_leaves_real_game_state_and_history_unchanged(monkeypatch):
+    game = create_game(
+        ["Human", "Computer 1"],
+        0,
+        seed=5,
+        kinds=[PlayerKind.HUMAN, PlayerKind.COMPUTER],
+        difficulty=Difficulty.HARD,
+    )
+    human = game.current_player
+    index = next(i for i, tile in enumerate(human.rack) if not tile.is_wind)
+    game.place_tile(index, (4, 4))
+    game.end_turn()
+    assert game.current_player.kind is PlayerKind.COMPUTER
+    depth = len(game._history)
+    board_tiles = dict(game._board._tiles)
+    players_state = [
+        (list(member.rack), list(member.pool), member.sunstones, member.halfstones)
+        for member in game.players
+    ]
+    counters = (
+        game._current_index,
+        game._turn_placements,
+        game._free_moves,
+        game._turn_had_progress,
+        game._no_progress_turns,
+    )
+    original_deepcopy = copy.deepcopy
+    calls = 0
+
+    def counting_deepcopy(value, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original_deepcopy(value, *args, **kwargs)
+
+    monkeypatch.setattr(copy, "deepcopy", counting_deepcopy)
+    rng_state = game._rng.getstate()
+
+    action = game.ai.next_action()
+
+    assert action is not None
+    assert calls > 0
+    assert game._rng.getstate() == rng_state
+    assert dict(game._board._tiles) == board_tiles
+    assert [
+        (list(member.rack), list(member.pool), member.sunstones, member.halfstones)
+        for member in game.players
+    ] == players_state
+    assert (
+        game._current_index,
+        game._turn_placements,
+        game._free_moves,
+        game._turn_had_progress,
+        game._no_progress_turns,
+    ) == counters
+    assert len(game._history) == depth
+    assert game.can_undo is True
+
+
+def test_deepcopy_has_no_undo_history_and_does_not_share_real_history():
+    board = Board()
+    board.seed((4, 4), feather_tile(Color.RED))
+    player = Player(
+        "Computer 1",
+        pool=[Tile(Color.YELLOW, Shape.BIRD)],
+        rack=[Tile(Color.RED, Shape.BIRD), Tile(Color.RED, Shape.TURTLE)],
+        sunstones=1,
+    )
+    game = Game(board, [player, Player("Human")], 0)
+    game.place_tile(0, (4, 5))
+    depth = len(game._history)
+    assert depth == 1
+    assert game.can_undo is True
+
+    rng_state = game._rng.getstate()
+    clone = copy.deepcopy(game)
+    assert clone._history is None
+    assert clone.can_undo is False
+    assert clone.undo() is False
+    clone.place_tile(0, (4, 6), payment=Payment.SUNSTONE)
+    assert clone.can_undo is False
+    assert clone.undo() is False
+    assert len(game._history) == depth
+    assert game.can_undo is True
+    assert game.board.tile_at((4, 6)) is None
+    assert game._rng.getstate() == rng_state
+
+
+def test_unsnapshotable_ai_rng_skips_checkpoint_and_still_chooses_action():
+    player = Player(
+        "Computer 1",
+        pool=[feather_tile(Color.YELLOW)],
+        rack=[feather_tile()],
+        kind=PlayerKind.COMPUTER,
+    )
+    other = Player("Human", pool=[feather_tile()], rack=[feather_tile()])
+    game = Game(
+        Board(),
+        [player, other],
+        0,
+        difficulty=Difficulty.EASY,
+        ai_rng=random.SystemRandom(),
+    )
+
+    action = game.ai.next_action()
+
+    assert action is not None
+    assert game.ai._rng_before_decision is None
+    action.apply(game)
+    assert game.can_undo is False
+    assert game.undo() is False

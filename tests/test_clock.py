@@ -403,7 +403,8 @@ def test_turn_timer_placement_after_deadline_succeeds_before_poll():
     source.advance(70)
     reads = source.reads
     assert game.place_tile(0, (4, 5)) == Award(0, 0)
-    assert source.reads == reads
+    # One extra read snapshots the clock for undo.
+    assert source.reads == reads + 1
     assert board.tile_at((4, 5)) is NAVY_BIRD
     assert game.outcome is None
     assert game.current_player is alice
@@ -694,7 +695,8 @@ def test_chess_placement_after_deadline_succeeds_before_poll():
     source.advance(400)
     reads = source.reads
     assert game.place_tile(0, (4, 5)) == Award(0, 0)
-    assert source.reads == reads
+    # One extra read snapshots the clock for undo.
+    assert source.reads == reads + 1
     assert board.tile_at((4, 5)) is NAVY_BIRD
     assert game.outcome is None
     assert game.current_player is alice

@@ -34,6 +34,7 @@ from latice.ui.screens import (
     GameScreen,
     GameStartPayload,
     OverlayAction,
+    PanelAction,
     PendingExchange,
     PendingPlacement,
     PendingWindAction,
@@ -80,6 +81,7 @@ class GameStub:
         self.is_next_move_free = True
         self.free_moves_remaining = 0
         self.wind_buyback_cost = 3
+        self.can_undo = False
 
     def place_tile(self, index, pos, payment=None):
         return None
@@ -100,6 +102,9 @@ class GameStub:
         return None
 
     def can_buy_back_wind(self):
+        return False
+
+    def undo(self):
         return False
 
 
@@ -1085,6 +1090,12 @@ def make_invalid_payload(case):
         stub.buy_back_wind = None
     elif case == "missing-can-buy-back-wind":
         stub.can_buy_back_wind = None
+    elif case in ("missing-undo", "non-callable-undo"):
+        stub.undo = None
+    elif case == "missing-can-undo":
+        del stub.can_undo
+    elif case == "can-undo-not-bool":
+        stub.can_undo = "yes"
     elif case == "missing-wind-buyback-cost":
         del stub.wind_buyback_cost
     elif case == "wind-buyback-cost-not-int":
@@ -1130,6 +1141,10 @@ def make_invalid_payload(case):
         "missing-play-wind-tile",
         "missing-buy-back-wind",
         "missing-can-buy-back-wind",
+        "missing-undo",
+        "non-callable-undo",
+        "missing-can-undo",
+        "can-undo-not-bool",
         "missing-wind-buyback-cost",
         "wind-buyback-cost-not-int",
         "wind-buyback-cost-bool",
@@ -2315,7 +2330,7 @@ def panel_inner_width(layout, theme):
     return layout.panel_rect.width - 2 * theme.gap
 
 
-def panel_button_rects(layout, theme):
+def panel_row_rects(layout, theme):
     inner_x = layout.panel_rect.x + theme.gap
     inner_width = panel_inner_width(layout, theme)
     stack_top = layout.panel_rect.bottom - BUTTON_STACK_HEIGHT
@@ -2328,6 +2343,20 @@ def panel_button_rects(layout, theme):
         )
         for index in range(BUTTON_ROWS)
     ]
+
+
+def panel_button_rects(layout, theme):
+    rows = panel_row_rects(layout, theme)
+    left_width = (rows[0].width - theme.gap) // 2
+    right_width = rows[0].width - left_width - theme.gap
+    left = pygame.Rect(rows[0].x, rows[0].y, left_width, BUTTON_HEIGHT)
+    right = pygame.Rect(
+        rows[0].x + left_width + theme.gap,
+        rows[0].y,
+        right_width,
+        BUTTON_HEIGHT,
+    )
+    return [left, right, rows[1], rows[2]]
 
 
 def selected_panel_size(
@@ -2437,9 +2466,12 @@ def expected_button_surface(label_text, theme, size, enabled=True):
 def assert_panel_buttons_drawn(
     surface, theme, layout, controls, *, dimmed=False
 ):
-    for (label_text, enabled), button in zip(
-        controls, panel_button_rects(layout, theme)
-    ):
+    rects = (
+        panel_button_rects(layout, theme)
+        if len(controls) == 4
+        else panel_row_rects(layout, theme)
+    )
+    for (label_text, enabled), button in zip(controls, rects):
         expected = expected_button_surface(
             label_text, theme, button.size, enabled=enabled
         )
@@ -2867,7 +2899,12 @@ def test_game_screen_draws_enabled_normal_buttons_in_fixed_area(size):
         surface,
         theme,
         layout,
-        [("End Turn", True), ("Exchange", True), ("Buy Wind (3)", False)],
+        [
+            ("End Turn", True),
+            ("Undo", False),
+            ("Exchange", True),
+            ("Buy Wind (3)", False),
+        ],
     )
 
 
@@ -2894,6 +2931,7 @@ def test_game_screen_buy_wind_label_matches_player_count_and_size(
         layout,
         [
             ("End Turn", True),
+            ("Undo", game.can_undo),
             ("Exchange", True),
             (f"Buy Wind ({cost})", True),
         ],
@@ -2929,6 +2967,7 @@ def test_game_screen_buy_wind_disabled_reasons_draw_disabled_and_ignore_click(
 
     controls = [
         ("End Turn", active),
+        ("Undo", active and game.can_undo),
         ("Exchange", exchange_enabled),
         (f"Buy Wind ({game.wind_buyback_cost})", False),
     ]
@@ -2937,7 +2976,7 @@ def test_game_screen_buy_wind_disabled_reasons_draw_disabled_and_ignore_click(
     else:
         assert_panel_buttons_drawn(surface, theme, layout, controls)
 
-    click_center(screen, buttons[2])
+    click_center(screen, buttons[3])
 
     assert snapshot_game(game) == before
     assert screen._feedback_text == ""
@@ -2961,6 +3000,7 @@ class OutcomeNoneGame:
         self.is_next_move_free = False
         self.free_moves_remaining = 0
         self.wind_buyback_cost = 3
+        self.can_undo = False
 
     def place_tile(self, index, pos, payment=None):
         return None
@@ -2983,6 +3023,9 @@ class OutcomeNoneGame:
     def can_buy_back_wind(self):
         return False
 
+    def undo(self):
+        return False
+
 
 def test_game_screen_game_over_without_winner_draws_game_over_status_and_no_accent():
     screen, theme, _assets, _switches = make_render_screen()
@@ -3001,7 +3044,12 @@ def test_game_screen_game_over_without_winner_draws_game_over_status_and_no_acce
         surface,
         theme,
         layout,
-        [("End Turn", False), ("Exchange", False), ("Buy Wind (3)", False)],
+        [
+            ("End Turn", False),
+            ("Undo", False),
+            ("Exchange", False),
+            ("Buy Wind (3)", False),
+        ],
         dimmed=True,
     )
 
@@ -3061,7 +3109,12 @@ def test_game_screen_game_over_winner_status_accent_and_rack_and_buttons():
         surface,
         theme,
         layout,
-        [("End Turn", False), ("Exchange", False), ("Buy Wind (3)", False)],
+        [
+            ("End Turn", False),
+            ("Undo", False),
+            ("Exchange", False),
+            ("Buy Wind (3)", False),
+        ],
         dimmed=True,
     )
 
@@ -3128,7 +3181,12 @@ def test_game_screen_draws_no_game_state(size):
         surface,
         theme,
         layout,
-        [("End Turn", False), ("Exchange", False), ("Buy Wind", False)],
+        [
+            ("End Turn", False),
+            ("Undo", False),
+            ("Exchange", False),
+            ("Buy Wind", False),
+        ],
     )
     blank = pygame.Rect(
         panel.x + theme.gap,
@@ -3774,6 +3832,7 @@ class RaisingPlacementGame:
         self.is_next_move_free = True
         self.free_moves_remaining = 0
         self.wind_buyback_cost = 3
+        self.can_undo = False
         self.message = message
         self.calls = []
 
@@ -3797,6 +3856,9 @@ class RaisingPlacementGame:
         return None
 
     def can_buy_back_wind(self):
+        return False
+
+    def undo(self):
         return False
 
 
@@ -4434,7 +4496,7 @@ def test_game_screen_buy_back_wind_calls_engine_and_preserves_selection():
     before_sunstones = game.current_player.sunstones
     before_discard = list(game.wind_discard_pile)
 
-    click_center(screen, buttons[2])
+    click_center(screen, buttons[3])
 
     assert buy_calls == [()]
     assert game.current_player.rack[-1] == WIND_TILE
@@ -4474,7 +4536,7 @@ def test_game_screen_buy_back_wind_repeated_buys():
     buy_calls = spy_buy_back_wind(game)
     screen, theme, _assets, _switches = make_render_screen()
     _surface, layout = enter_and_draw(screen, game)
-    button = panel_button_rects(layout, theme)[2]
+    button = panel_button_rects(layout, theme)[3]
 
     click_center(screen, button)
     assert buy_calls == [()]
@@ -4584,7 +4646,7 @@ def test_game_screen_wind_entry_selects_rack_tile_and_shows_cancel_panel():
     surface = pygame.Surface(layout.window_size)
     screen.draw(surface, layout)
     assert_outline(surface, slots[0], theme, width=4)
-    buttons = panel_button_rects(layout, theme)
+    buttons = panel_row_rects(layout, theme)
     assert_panel_buttons_drawn(
         surface, theme, layout, [("Cancel", True)]
     )
@@ -4652,6 +4714,7 @@ def test_game_screen_wind_entry_refused_keeps_selection_state_and_feedback(
         layout,
         [
             ("End Turn", True),
+            ("Undo", game.can_undo),
             ("Exchange", exchange_enabled),
             ("Buy Wind (3)", False),
         ],
@@ -4769,7 +4832,7 @@ def test_game_screen_buy_back_wind_value_error_shows_feedback_and_keeps_state(
     game.buy_back_wind = raising_buy_back_wind
     screen, theme, _assets, _switches = make_render_screen()
     _surface, layout = enter_and_draw(screen, game)
-    button = panel_button_rects(layout, theme)[2]
+    button = panel_button_rects(layout, theme)[3]
     before = snapshot_game(game)
 
     click_center(screen, button)
@@ -4836,11 +4899,11 @@ def test_game_screen_exchange_mode_toggles_selects_wind_and_confirms():
     screen, theme, _assets, _switches = make_render_screen()
     _surface, layout = enter_and_draw(screen, game)
     slots = rack_slots(layout, theme.gap)
-    buttons = panel_button_rects(layout, theme)
+    rows = panel_row_rects(layout, theme)
 
     click_slot(screen, slots[0])
     assert screen.selected_index == 0
-    click_center(screen, buttons[1])
+    click_center(screen, rows[1])
     assert screen.exchange_mode is True
     assert screen.exchange_selection == set()
     assert screen.selected_index is None
@@ -4865,7 +4928,7 @@ def test_game_screen_exchange_mode_toggles_selects_wind_and_confirms():
     old_rack = list(game.current_player.rack)
     old_pool = list(game.current_player.pool)
     exchange_calls = spy_exchange_tiles(game)
-    click_center(screen, buttons[0])
+    click_center(screen, rows[0])
 
     assert exchange_calls == [((0, 1, 2), None)]
     assert screen.exchange_mode is False
@@ -4882,15 +4945,15 @@ def test_game_screen_exchange_cancel_exits_and_clears_selection(cancel_method):
     screen, theme, _assets, _switches = make_render_screen()
     _surface, layout = enter_and_draw(screen, game)
     slots = rack_slots(layout, theme.gap)
-    buttons = panel_button_rects(layout, theme)
-    click_center(screen, buttons[1])
+    rows = panel_row_rects(layout, theme)
+    click_center(screen, rows[1])
     click(screen, slots[0].center)
     click(screen, slots[1].center)
     assert screen.exchange_selection == {0, 1}
     before = snapshot_game(game)
 
     if cancel_method == "button":
-        click_center(screen, buttons[1])
+        click_center(screen, rows[1])
     elif cancel_method == "escape":
         screen.handle_event(keydown(pygame.K_ESCAPE))
     else:
@@ -4920,8 +4983,8 @@ def test_game_screen_exchange_selection_capped_at_pool_size():
     screen, theme, _assets, _switches = make_render_screen()
     _surface, layout = enter_and_draw(screen, game)
     slots = rack_slots(layout, theme.gap)
-    buttons = panel_button_rects(layout, theme)
-    click_center(screen, buttons[1])
+    rows = panel_row_rects(layout, theme)
+    click_center(screen, rows[1])
 
     for index in range(4):
         click(screen, slots[index].center)
@@ -4961,10 +5024,10 @@ def test_game_screen_exchange_button_disabled(case):
         game = make_second_placement_game(0, 0)
     screen, theme, _assets, _switches = make_render_screen()
     _surface, layout = enter_and_draw(screen, game)
-    buttons = panel_button_rects(layout, theme)
+    rows = panel_row_rects(layout, theme)
     before = snapshot_game(game)
 
-    click_center(screen, buttons[1])
+    click_center(screen, rows[1])
 
     assert screen.exchange_mode is False
     assert snapshot_game(game) == before
@@ -4974,7 +5037,12 @@ def test_game_screen_exchange_button_disabled(case):
         surface,
         theme,
         layout,
-        [("End Turn", True), ("Exchange", False), ("Buy Wind (3)", False)],
+        [
+            ("End Turn", True),
+            ("Undo", game.can_undo),
+            ("Exchange", False),
+            ("Buy Wind (3)", False),
+        ],
     )
 
 
@@ -4982,11 +5050,11 @@ def test_game_screen_confirm_disabled_without_exchange_selection():
     game = make_fresh_exchange_game()
     screen, theme, _assets, _switches = make_render_screen()
     _surface, layout = enter_and_draw(screen, game)
-    buttons = panel_button_rects(layout, theme)
-    click_center(screen, buttons[1])
+    rows = panel_row_rects(layout, theme)
+    click_center(screen, rows[1])
     before = snapshot_game(game)
 
-    click_center(screen, buttons[0])
+    click_center(screen, rows[0])
 
     assert screen.exchange_mode is True
     assert screen.exchange_selection == set()
@@ -5016,7 +5084,7 @@ def test_game_screen_paid_placement_with_each_payment(
     _surface, layout = enter_and_draw(screen, game)
     slot = rack_slots(layout, theme.gap)[0]
     cell = cell_rect(layout, 4, 5)
-    buttons = panel_button_rects(layout, theme)
+    rows = panel_row_rects(layout, theme)
 
     if mode == "click":
         click_slot(screen, slot)
@@ -5044,7 +5112,7 @@ def test_game_screen_paid_placement_with_each_payment(
     )
 
     payment_row = 0 if payment_name == "sunstone" else 1
-    click_center(screen, buttons[payment_row])
+    click_center(screen, rows[payment_row])
     expected_game.place_tile(0, (4, 5), payment=expected_payment)
 
     assert place_calls == [(0, (4, 5), expected_payment)]
@@ -5070,14 +5138,14 @@ def test_game_screen_paid_exchange_with_each_payment(
     exchange_calls = spy_exchange_tiles(game)
     screen, theme, _assets, _switches = make_render_screen()
     _surface, layout = enter_and_draw(screen, game)
-    buttons = panel_button_rects(layout, theme)
+    rows = panel_row_rects(layout, theme)
     slots = rack_slots(layout, theme.gap)
 
-    click_center(screen, buttons[1])
+    click_center(screen, rows[1])
     click(screen, slots[0].center)
     click(screen, slots[1].center)
     assert screen.exchange_selection == {0, 1}
-    click_center(screen, buttons[0])
+    click_center(screen, rows[0])
 
     assert screen.pending_action == PendingExchange((0, 1))
     assert screen.exchange_selection == {0, 1}
@@ -5098,7 +5166,7 @@ def test_game_screen_paid_exchange_with_each_payment(
     )
 
     payment_row = 0 if payment_name == "sunstone" else 1
-    click_center(screen, buttons[payment_row])
+    click_center(screen, rows[payment_row])
     expected_game.exchange_tiles((0, 1), payment=expected_payment)
 
     assert exchange_calls == [((0, 1), expected_payment)]
@@ -5115,14 +5183,14 @@ def test_game_screen_payment_cancel_clears_placement_selection(cancel_method):
     screen, theme, _assets, _switches = make_render_screen()
     _surface, layout = enter_and_draw(screen, game)
     slot = rack_slots(layout, theme.gap)[0]
-    buttons = panel_button_rects(layout, theme)
+    rows = panel_row_rects(layout, theme)
     click_slot(screen, slot)
     click(screen, cell_rect(layout, 4, 5).center)
     assert screen.pending_action == PendingPlacement(0, (4, 5))
     before = snapshot_game(game)
 
     if cancel_method == "button":
-        click_center(screen, buttons[2])
+        click_center(screen, rows[2])
     elif cancel_method == "escape":
         screen.handle_event(keydown(pygame.K_ESCAPE))
     else:
@@ -5143,17 +5211,17 @@ def test_game_screen_payment_cancel_clears_exchange_selection(cancel_method):
     game = make_second_exchange_game(1, 2)
     screen, theme, _assets, _switches = make_render_screen()
     _surface, layout = enter_and_draw(screen, game)
-    buttons = panel_button_rects(layout, theme)
+    rows = panel_row_rects(layout, theme)
     slots = rack_slots(layout, theme.gap)
-    click_center(screen, buttons[1])
+    click_center(screen, rows[1])
     click(screen, slots[0].center)
     click(screen, slots[1].center)
-    click_center(screen, buttons[0])
+    click_center(screen, rows[0])
     assert screen.pending_action == PendingExchange((0, 1))
     before = snapshot_game(game)
 
     if cancel_method == "button":
-        click_center(screen, buttons[2])
+        click_center(screen, rows[2])
     elif cancel_method == "escape":
         screen.handle_event(keydown(pygame.K_ESCAPE))
     else:
@@ -5173,7 +5241,7 @@ def test_game_screen_unaffordable_pending_payment_disables_choices():
     screen, theme, _assets, _switches = make_render_screen()
     _surface, layout = enter_and_draw(screen, game)
     slot = rack_slots(layout, theme.gap)[0]
-    buttons = panel_button_rects(layout, theme)
+    rows = panel_row_rects(layout, theme)
     click_slot(screen, slot)
     click(screen, cell_rect(layout, 4, 5).center)
     assert screen.pending_action == PendingPlacement(0, (4, 5))
@@ -5191,8 +5259,8 @@ def test_game_screen_unaffordable_pending_payment_disables_choices():
         ],
     )
     before = snapshot_game(game)
-    click_center(screen, buttons[0])
-    click_center(screen, buttons[1])
+    click_center(screen, rows[0])
+    click_center(screen, rows[1])
     assert screen.pending_action == PendingPlacement(0, (4, 5))
     assert snapshot_game(game) == before
     click(screen, slot.center)
@@ -5203,7 +5271,7 @@ def test_game_screen_unaffordable_pending_payment_disables_choices():
     assert screen.dragging is False
     assert snapshot_game(game) == before
 
-    click_center(screen, buttons[2])
+    click_center(screen, rows[2])
     assert screen.pending_action is None
     assert screen.selected_index is None
     assert screen.exchange_mode is False
@@ -5229,7 +5297,7 @@ def test_game_screen_payment_buttons_show_full_labels_at_minimum_size():
         ("Cancel", True),
     ]
     for (label_text, _enabled), button in zip(
-        labels, panel_button_rects(layout, theme)
+        labels, panel_row_rects(layout, theme)
     ):
         assert any(
             theme.get_font(size).size(label_text)[0] <= button.width - 8
@@ -5285,6 +5353,7 @@ def test_game_screen_inactive_panel_buttons_disabled_and_ignore_clicks(
     expected_buy_label = "Buy Wind" if game is None else "Buy Wind (3)"
     controls = [
         ("End Turn", False),
+        ("Undo", False),
         ("Exchange", False),
         (expected_buy_label, False),
     ]
@@ -5298,6 +5367,7 @@ def test_game_screen_inactive_panel_buttons_disabled_and_ignore_clicks(
     click_center(screen, buttons[0])
     click_center(screen, buttons[1])
     click_center(screen, buttons[2])
+    click_center(screen, buttons[3])
 
     assert screen.pending_action is None
     assert screen.exchange_mode is False
@@ -5338,6 +5408,7 @@ class RaisingPaidPlacementGame:
         self.is_next_move_free = False
         self.free_moves_remaining = 0
         self.wind_buyback_cost = 3
+        self.can_undo = False
         self.calls = []
 
     def place_tile(self, index, pos, payment=None):
@@ -5362,19 +5433,22 @@ class RaisingPaidPlacementGame:
     def can_buy_back_wind(self):
         return False
 
+    def undo(self):
+        return False
+
 
 def test_game_screen_rejected_payment_keeps_pending_state_and_feedback():
     game = RaisingPaidPlacementGame()
     screen, theme, _assets, _switches = make_render_screen()
     _surface, layout = enter_and_draw(screen, game)
     slot = rack_slots(layout, theme.gap)[0]
-    buttons = panel_button_rects(layout, theme)
+    rows = panel_row_rects(layout, theme)
     click_slot(screen, slot)
     click(screen, cell_rect(layout, 4, 4).center)
     assert screen.pending_action == PendingPlacement(0, (4, 4))
     before = snapshot_game(game)
 
-    click_center(screen, buttons[0])
+    click_center(screen, rows[0])
 
     assert game.calls == [(0, (4, 4), Payment.SUNSTONE)]
     assert screen.pending_action == PendingPlacement(0, (4, 4))
@@ -5395,7 +5469,7 @@ def test_game_screen_rejected_payment_keeps_pending_state_and_feedback():
         ],
     )
 
-    click_center(screen, buttons[2])
+    click_center(screen, rows[2])
     assert screen.pending_action is None
     assert screen.selected_index is None
     assert screen.exchange_mode is False
@@ -5554,7 +5628,12 @@ def test_game_screen_wind_rack_click_active_cancels_and_other_wind_switches():
         surface,
         theme,
         layout,
-        [("End Turn", True), ("Exchange", True), ("Buy Wind (3)", False)],
+        [
+            ("End Turn", True),
+            ("Undo", game.can_undo),
+            ("Exchange", True),
+            ("Buy Wind (3)", False),
+        ],
     )
     assert_board_wind_outlines(surface, baseline, layout, theme, set())
     assert surface.get_at(slots[1].topleft)[:3] != theme.accent
@@ -5592,7 +5671,12 @@ def test_game_screen_wind_colour_tile_click_exits_to_placement_selection():
         surface,
         theme,
         layout,
-        [("End Turn", True), ("Exchange", True), ("Buy Wind (3)", False)],
+        [
+            ("End Turn", True),
+            ("Undo", game.can_undo),
+            ("Exchange", True),
+            ("Buy Wind (3)", False),
+        ],
     )
     for pos in ((3, 4), (5, 4), (4, 3), (4, 5)):
         assert_outline(
@@ -5666,7 +5750,12 @@ def test_game_screen_mouse_only_wind_play_moves_tile_and_clears_mode():
         surface,
         theme,
         layout,
-        [("End Turn", True), ("Exchange", False), ("Buy Wind (3)", False)],
+        [
+            ("End Turn", True),
+            ("Undo", game.can_undo),
+            ("Exchange", False),
+            ("Buy Wind (3)", False),
+        ],
     )
 
 
@@ -5716,7 +5805,7 @@ def test_game_screen_paid_wind_waits_for_payment_and_applies_it(
     screen, theme, _assets, _switches = make_render_screen()
     _surface, layout = enter_and_draw(screen, game)
     slot = rack_slots(layout, theme.gap)[0]
-    buttons = panel_button_rects(layout, theme)
+    rows = panel_row_rects(layout, theme)
     source_rect = cell_rect(layout, 4, 4)
     dest_rect = cell_rect(layout, 3, 4)
     before = snapshot_game(game)
@@ -5747,7 +5836,7 @@ def test_game_screen_paid_wind_waits_for_payment_and_applies_it(
     assert_outline(surface, dest_rect, theme, width=3)
 
     payment_row = 0 if payment_name == "sunstone" else 1
-    click_center(screen, buttons[payment_row])
+    click_center(screen, rows[payment_row])
 
     assert play_calls == [(0, (4, 4), (3, 4), expected_payment)]
     assert screen.pending_action is None
@@ -5778,6 +5867,7 @@ def test_game_screen_paid_wind_waits_for_payment_and_applies_it(
         layout,
         [
             ("End Turn", True),
+            ("Undo", game.can_undo),
             ("Exchange", False),
             ("Buy Wind (3)", buy_enabled),
         ],
@@ -5794,7 +5884,7 @@ def test_game_screen_rejected_paid_wind_keeps_pending_action_and_feedback(
     screen, theme, _assets, _switches = make_render_screen()
     _surface, layout = enter_and_draw(screen, game)
     slot = rack_slots(layout, theme.gap)[0]
-    buttons = panel_button_rects(layout, theme)
+    rows = panel_row_rects(layout, theme)
     click(screen, slot.center)
     click(screen, cell_rect(layout, 4, 4).center)
     click(screen, cell_rect(layout, 3, 4).center)
@@ -5809,7 +5899,7 @@ def test_game_screen_rejected_paid_wind_keeps_pending_action_and_feedback(
     game.play_wind_tile = raising_play_wind_tile
     before = snapshot_game(game)
 
-    click_center(screen, buttons[0])
+    click_center(screen, rows[0])
     surface = pygame.Surface(layout.window_size)
     screen.draw(surface, layout)
 
@@ -5920,6 +6010,7 @@ def test_game_screen_winning_wind_play_ends_game_and_disables_panel():
         layout,
         [
             ("End Turn", False),
+            ("Undo", False),
             ("Exchange", False),
             ("Buy Wind (3)", False),
         ],
@@ -5950,7 +6041,7 @@ def test_game_screen_wind_cancel_paths_at_each_stage(
     screen, theme, _assets, _switches = make_render_screen()
     baseline, layout = enter_and_draw(screen, game)
     slots = rack_slots(layout, theme.gap)
-    buttons = panel_button_rects(layout, theme)
+    rows = panel_row_rects(layout, theme)
     before = snapshot_game(game)
 
     click(screen, slots[0].center)
@@ -5966,7 +6057,7 @@ def test_game_screen_wind_cancel_paths_at_each_stage(
     assert screen.wind_index == 0
 
     if cancel_method == "button":
-        cancel_button = buttons[2] if stage == "payment-pending" else buttons[0]
+        cancel_button = rows[2] if stage == "payment-pending" else rows[0]
         click_center(screen, cancel_button)
     elif cancel_method == "escape":
         screen.handle_event(keydown(pygame.K_ESCAPE))
@@ -5991,7 +6082,12 @@ def test_game_screen_wind_cancel_paths_at_each_stage(
         surface,
         theme,
         layout,
-        [("End Turn", True), ("Exchange", True), ("Buy Wind (3)", False)],
+        [
+            ("End Turn", True),
+            ("Undo", game.can_undo),
+            ("Exchange", True),
+            ("Buy Wind (3)", False),
+        ],
     )
     assert_board_wind_outlines(surface, baseline, layout, theme, set())
     assert surface.get_at(slots[0].topleft)[:3] != theme.accent
@@ -9376,3 +9472,395 @@ def test_game_screen_new_game_preserves_kinds_and_difficulty():
 
     screen.update(0.6)
     assert new_game.board.tile_at((4, 4)) is not None
+
+
+def test_game_screen_undo_button_updates_board_rack_and_status():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(
+        rack_tiles=[tile],
+        pool_tiles=[Tile(Color.RED, Shape.FLOWER)],
+    )
+    game.place_tile(0, (4, 4))
+    assert game.can_undo is True
+    screen, theme, _assets, _switches = make_render_screen()
+    surface, layout = enter_and_draw(screen, game)
+    buttons = panel_button_rects(layout, theme)
+
+    assert_panel_buttons_drawn(
+        surface,
+        theme,
+        layout,
+        [
+            ("End Turn", True),
+            ("Undo", True),
+            ("Exchange", False),
+            ("Buy Wind (3)", False),
+        ],
+    )
+    assert buttons[0].right < buttons[1].left
+    assert buttons[0].y == buttons[1].y
+    assert buttons[0].width == buttons[1].width
+    assert buttons[2].top > buttons[0].bottom
+
+    click_center(screen, buttons[1])
+
+    assert game.board.tile_at((4, 4)) is None
+    assert game.current_player.rack == [tile]
+    assert game.can_undo is False
+    assert_input_state_cleared(screen)
+    assert screen._feedback_text == ""
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_status_text(surface, theme, layout, "Alice's turn")
+    assert_panel_buttons_drawn(
+        surface,
+        theme,
+        layout,
+        [
+            ("End Turn", True),
+            ("Undo", False),
+            ("Exchange", True),
+            ("Buy Wind (3)", False),
+        ],
+    )
+
+
+def test_game_screen_undo_disabled_without_history_ignores_click():
+    game = make_placement_game()
+    screen, theme, _assets, _switches = make_render_screen()
+    surface, layout = enter_and_draw(screen, game)
+    buttons = panel_button_rects(layout, theme)
+    before = snapshot_game(game)
+
+    assert_panel_buttons_drawn(
+        surface,
+        theme,
+        layout,
+        [
+            ("End Turn", True),
+            ("Undo", False),
+            ("Exchange", True),
+            ("Buy Wind (3)", False),
+        ],
+    )
+    click_center(screen, buttons[1])
+
+    assert snapshot_game(game) == before
+    assert screen._feedback_text == ""
+
+
+def test_game_screen_undo_disabled_after_game_over_ignores_click_and_key():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = Game(
+        Board(),
+        [make_player("Alice", rack=[tile]), make_player("Bob")],
+        0,
+    )
+    game.place_tile(0, (4, 4))
+    assert game.game_over is True
+    assert game.can_undo is False
+    screen, theme, _assets, _switches = make_render_screen()
+    surface, layout = enter_and_draw(screen, game)
+    buttons = panel_button_rects(layout, theme)
+    before = snapshot_game(game)
+
+    assert_panel_buttons_drawn(
+        surface,
+        theme,
+        layout,
+        [
+            ("End Turn", False),
+            ("Undo", False),
+            ("Exchange", False),
+            ("Buy Wind (3)", False),
+        ],
+        dimmed=True,
+    )
+    click_center(screen, buttons[1])
+    screen.handle_event(keydown(pygame.K_z, pygame.KMOD_CTRL))
+
+    assert snapshot_game(game) == before
+    assert game.can_undo is False
+    assert game.game_over is True
+
+
+def test_game_screen_themed_layout_shows_undo_control(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pygame.init()
+    pygame.display.set_mode((1, 1))
+    pygame.font.init()
+    theme = AbyssalTheme()
+    assets = AssetLoader()
+    switches = []
+    screen = GameScreen(
+        theme,
+        assets,
+        lambda screen_id, payload=None: switches.append((screen_id, payload)),
+    )
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_placement_game(
+        rack_tiles=[tile],
+        pool_tiles=[Tile(Color.RED, Shape.FLOWER)],
+    )
+    game.place_tile(0, (4, 4))
+    screen.enter(game)
+    layout = compute_layout((1200, 800))
+    controls = screen._panel_controls(layout)
+
+    assert [
+        (control.label, control.enabled, control.action)
+        for control in controls
+    ] == [
+        ("End Turn", True, PanelAction.END_TURN),
+        ("Undo", True, PanelAction.UNDO),
+        ("Exchange", False, PanelAction.EXCHANGE),
+        ("Buy Wind (3)", False, PanelAction.BUY_WIND),
+    ]
+    assert controls[1].rect == panel_button_rects(layout, theme)[1]
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert switches == []
+
+
+def test_game_screen_ctrl_z_undoes_one_action_and_ignores_repeat():
+    game = make_second_placement_game(sunstones=1)
+    game.place_tile(0, (4, 5), payment=Payment.SUNSTONE)
+    assert game.can_undo is True
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(game)
+
+    screen.handle_event(keydown(pygame.K_z))
+    assert game.board.tile_at((4, 5)) is not None
+
+    screen.handle_event(keydown(pygame.K_z, pygame.KMOD_CTRL))
+    assert game.board.tile_at((4, 5)) is None
+    assert game.board.tile_at((4, 4)) == Tile(Color.YELLOW, Shape.FEATHER)
+    assert game.can_undo is True
+
+    screen.handle_event(
+        pygame.event.Event(
+            pygame.KEYDOWN,
+            {"key": pygame.K_z, "mod": pygame.KMOD_CTRL, "repeat": True},
+        )
+    )
+    assert game.board.tile_at((4, 4)) == Tile(Color.YELLOW, Shape.FEATHER)
+    assert game.can_undo is True
+
+    screen.handle_event(keydown(pygame.K_z, pygame.KMOD_CTRL))
+    assert game.board.tile_at((4, 4)) is None
+    assert game.can_undo is False
+
+
+@pytest.mark.parametrize("undo_source", ["button", "key"])
+def test_game_screen_undo_during_computer_turn_ignores_other_input_and_resumes(
+    undo_source,
+):
+    first = Tile(Color.YELLOW, Shape.FEATHER)
+    second = Tile(Color.YELLOW, Shape.TURTLE)
+    game = make_computer_game(
+        first_rack=[first, second],
+        first_pool=[Tile(Color.RED, Shape.FLOWER)],
+    )
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    buttons = panel_button_rects(layout, theme)
+    slot = rack_slots(layout, theme.gap)[0]
+
+    screen.update(0.6)
+    placed = game.board.tile_at((4, 4))
+    assert placed in (first, second)
+    assert game.can_undo is True
+    before = snapshot_game(game)
+
+    screen.handle_event(keydown(pygame.K_ESCAPE))
+    screen.handle_event(keydown(pygame.K_a))
+    click(screen, slot.center)
+    release(screen, slot.center)
+    click(screen, cell_rect(layout, 4, 4).center)
+    click_center(screen, buttons[0])
+    click_center(screen, buttons[2])
+    click_center(screen, buttons[3])
+
+    assert snapshot_game(game) == before
+    assert screen.selected_index is None
+    assert screen.pending_action is None
+    assert screen.exchange_mode is False
+
+    if undo_source == "button":
+        click_center(screen, buttons[1])
+    else:
+        screen.handle_event(keydown(pygame.K_z, pygame.KMOD_CTRL))
+
+    assert game.board.tile_at((4, 4)) is None
+    assert game.current_player is game.players[0]
+    assert game.current_player.rack == [first, second]
+    assert game.can_undo is False
+    assert_input_state_cleared(screen)
+    assert screen._computer_timer == 0.0
+    assert screen._computer_turn_player is None
+
+    screen.update(0.0)
+    screen.update(0.59)
+    assert game.board.tile_at((4, 4)) is None
+    screen.update(0.01)
+    assert game.board.tile_at((4, 4)) == placed
+    assert game.can_undo is True
+
+
+def test_game_screen_undo_during_computer_turn_skips_current_frame_dt():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    refill = Tile(Color.RED, Shape.FLOWER)
+    game = make_computer_game(first_rack=[tile], first_pool=[refill])
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    buttons = panel_button_rects(layout, theme)
+
+    screen.update(0.6)
+    assert game.board.tile_at((4, 4)) == tile
+    click_center(screen, buttons[1])
+    assert game.board.tile_at((4, 4)) is None
+
+    screen.update(1.0)
+    assert game.board.tile_at((4, 4)) is None
+    assert screen._computer_timer == 0.0
+    screen.update(0.59)
+    assert game.board.tile_at((4, 4)) is None
+    screen.update(0.01)
+    assert game.board.tile_at((4, 4)) == tile
+
+
+def test_game_screen_undo_during_computer_turn_can_return_to_human_player():
+    human_tile = Tile(Color.YELLOW, Shape.FEATHER)
+    human = make_player(
+        "Human",
+        rack=[human_tile],
+        pool=[Tile(Color.YELLOW, Shape.FLOWER)],
+    )
+    computer = make_player(
+        "Computer 1",
+        rack=[Tile(Color.YELLOW, Shape.TURTLE)],
+    )
+    computer.kind = PlayerKind.COMPUTER
+    game = Game(Board(), [human, computer], 0)
+    game.place_tile(0, (4, 4))
+    game.end_turn()
+    assert game.current_player is computer
+    assert game.can_undo is True
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    buttons = panel_button_rects(layout, theme)
+
+    click_center(screen, buttons[1])
+
+    assert game.current_player is human
+    assert game.board.tile_at((4, 4)) is None
+    assert human.rack == [human_tile]
+    assert game.can_undo is False
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_status_text(surface, theme, layout, "Human's turn")
+
+    slot = rack_slots(layout, theme.gap)[0]
+    click_slot(screen, slot)
+    assert screen.selected_index == 0
+    click(screen, cell_rect(layout, 4, 4).center)
+
+    assert game.board.tile_at((4, 4)) == human_tile
+    assert game.can_undo is True
+
+
+def test_game_screen_payment_mode_omits_undo_and_ignores_ctrl_z():
+    game = make_second_placement_game(sunstones=1)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    click_slot(screen, slot)
+    click(screen, cell_rect(layout, 4, 5).center)
+    assert screen.pending_action == PendingPlacement(0, (4, 5))
+    before = snapshot_game(game)
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    labels = [control.label for control in screen._panel_controls(layout)]
+    assert all("Undo" not in label for label in labels)
+    assert labels == [
+        "1 Sunstone (have 1)",
+        "2 Halfstones (have 0)",
+        "Cancel",
+    ]
+    screen.handle_event(keydown(pygame.K_z, pygame.KMOD_CTRL))
+
+    assert screen.pending_action == PendingPlacement(0, (4, 5))
+    assert snapshot_game(game) == before
+    assert game.can_undo is True
+
+
+def test_game_screen_exchange_mode_omits_undo_and_ignores_ctrl_z():
+    game = make_second_placement_game(sunstones=1)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    buttons = panel_button_rects(layout, theme)
+    slots = rack_slots(layout, theme.gap)
+    click_center(screen, buttons[2])
+    click(screen, slots[0].center)
+    assert screen.exchange_mode is True
+    assert screen.exchange_selection == {0}
+    before = snapshot_game(game)
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    labels = [control.label for control in screen._panel_controls(layout)]
+    assert labels == ["Confirm", "Cancel"]
+    screen.handle_event(keydown(pygame.K_z, pygame.KMOD_CTRL))
+
+    assert screen.exchange_mode is True
+    assert screen.exchange_selection == {0}
+    assert screen.pending_action is None
+    assert snapshot_game(game) == before
+    assert game.can_undo is True
+
+
+def test_game_screen_wind_mode_omits_undo_and_ignores_ctrl_z():
+    game = make_paid_wind_game(2, 2)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slots = rack_slots(layout, theme.gap)
+    click(screen, slots[0].center)
+    click(screen, cell_rect(layout, 4, 4).center)
+    assert screen.wind_index == 0
+    assert screen.wind_source == (4, 4)
+    before = snapshot_game(game)
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    labels = [control.label for control in screen._panel_controls(layout)]
+    assert labels == ["Cancel"]
+    screen.handle_event(keydown(pygame.K_z, pygame.KMOD_CTRL))
+
+    assert screen.wind_index == 0
+    assert screen.wind_source == (4, 4)
+    assert screen.pending_action is None
+    assert snapshot_game(game) == before
+    assert game.can_undo is True
+
+
+def test_game_screen_undo_clears_selection_drag_pressed_and_feedback():
+    game = make_second_placement_game(sunstones=1)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    click_slot(screen, slot)
+    click(screen, slot.center)
+    assert screen.selected_index == 0
+    assert screen.dragging is True
+    assert screen._pressed_was_selected is True
+    screen._set_feedback("stale feedback")
+    assert screen._feedback_text == "stale feedback"
+
+    screen.handle_event(keydown(pygame.K_z, pygame.KMOD_CTRL))
+
+    assert_input_state_cleared(screen)
+    assert screen._feedback_text == ""
+    assert screen._feedback_time == 0.0
+    assert game.can_undo is False
+    assert game.board.tile_at((4, 4)) is None

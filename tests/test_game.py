@@ -6,6 +6,7 @@ import pytest
 
 from latice.ai import PlayerKind
 from latice.board import Board
+from latice.clock import ChessClock, ChessPreset, TurnTimer
 from latice.game import EndReason, Game, Outcome, Payment
 from latice.player import Player
 from latice.scoring import Award, ScoringMode
@@ -68,6 +69,17 @@ def snapshot(game):
         game._turn_placements,
         game.wind_discard_pile,
     )
+
+
+class FakeTimeSource:
+    def __init__(self, value=0.0):
+        self.value = value
+
+    def __call__(self):
+        return self.value
+
+    def advance(self, seconds):
+        self.value += seconds
 
 
 def test_outcome_and_enums_shape():
@@ -2840,3 +2852,466 @@ def test_exchange_raises_game_over_before_other_validation():
     with pytest.raises(ValueError):
         game.exchange_tiles([0])
     assert snapshot(game) == before
+
+
+def test_undo_placement_restores_board_rack_stones_counters_and_player():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice",
+        pool=[WIND_TILE],
+        rack=[RED_TURTLE, NAVY_TURTLE],
+        sunstones=2,
+        halfstones=2,
+    )
+    bob = Player("Bob", pool=[WIND_TILE], rack=[NAVY_BIRD])
+    game = Game(board, [alice, bob], 0)
+    before = snapshot(game)
+    original_board = game.board
+    assert game.can_undo is False
+    assert game.undo() is False
+    assert snapshot(game) == before
+
+    assert game.place_tile(0, (4, 5)) == Award(0, 0)
+    assert game.can_undo is True
+    assert game.undo() is True
+    assert snapshot(game) == before
+    assert game.board is original_board
+    assert game.players[0] is alice
+    assert game.players[1] is bob
+    assert game.current_player is alice
+    assert game.can_undo is False
+    assert game.undo() is False
+
+
+def test_undo_placement_restores_awarded_stones_and_refunded_payment():
+    board = Board()
+    board.seed((1, 0), RED_BIRD)
+    board.seed((0, 1), RED_TURTLE)
+    alice = Player(
+        "Alice",
+        pool=[WIND_TILE],
+        rack=[RED_BIRD, NAVY_BIRD],
+        sunstones=2,
+    )
+    game = Game(board, [alice, Player("Bob")], 0)
+    assert game.place_tile(0, (1, 1)) == Award(1, 1)
+    assert game.place_tile(0, (1, 2), payment=Payment.SUNSTONE) == Award(0, 0)
+    assert alice.sunstones == 2
+    assert alice.halfstones == 1
+    assert game.undo() is True
+    assert alice.rack == [NAVY_BIRD]
+    assert alice.sunstones == 3
+    assert alice.halfstones == 1
+    assert game.board.tile_at((1, 2)) is None
+    assert game._turn_placements == 1
+    assert game.undo() is True
+    assert alice.rack == [RED_BIRD, NAVY_BIRD]
+    assert alice.sunstones == 2
+    assert alice.halfstones == 0
+    assert game.board.tile_at((1, 1)) is None
+    assert game._turn_placements == 0
+
+
+def test_repeated_undo_returns_to_empty_opening_board():
+    players = [
+        Player("Alice", rack=[RED_BIRD, NAVY_TURTLE], pool=[WIND_TILE]),
+        Player("Bob", rack=[NAVY_BIRD, RED_TURTLE], pool=[WIND_TILE]),
+    ]
+    game = Game(Board(), players, 0)
+    game.place_tile(0, (4, 4))
+    game.end_turn()
+    game.place_tile(0, (4, 5))
+    game.end_turn()
+    assert game.can_undo is True
+    assert game.undo() is True
+    assert game.current_player is players[1]
+    assert game.board.tile_at((4, 5)) is None
+    assert game.board.tile_at((4, 4)) is RED_BIRD
+    assert game.undo() is True
+    assert game.current_player is players[0]
+    assert game.board.tile_at((4, 4)) is None
+    assert game.is_opening_move is True
+    assert game.can_undo is False
+
+
+def test_illegal_action_attempt_does_not_change_history():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", rack=[NAVY_BIRD, RED_TURTLE])
+    game = Game(board, [alice, Player("Bob")], 0)
+    game.place_tile(0, (4, 5))
+    with pytest.raises(ValueError):
+        game.place_tile(0, (8, 8))
+    assert game.undo() is True
+    assert game.board.tile_at((4, 5)) is None
+    assert alice.rack == [NAVY_BIRD, RED_TURTLE]
+    assert game.can_undo is False
+
+
+def test_grant_free_move_does_not_add_undo_step():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", rack=[NAVY_BIRD, RED_TURTLE])
+    game = Game(board, [alice, Player("Bob")], 0)
+    game.grant_free_move()
+    assert game.can_undo is False
+    assert game.undo() is False
+    game.place_tile(0, (4, 5))
+    game.grant_free_move()
+    assert game.undo() is True
+    assert game._free_moves == 1
+    assert game.board.tile_at((4, 5)) is None
+    assert game.can_undo is False
+
+
+@pytest.mark.parametrize("reason", ["immediate", "forced_pass", "timeout"])
+def test_undo_unavailable_after_game_outcome(reason):
+    if reason == "immediate":
+        alice = Player("Alice", pool=[], rack=[RED_BIRD])
+        game = Game(Board(), [alice, Player("Bob")], 0)
+        game.place_tile(0, (4, 4))
+    elif reason == "forced_pass":
+        board = Board()
+        board.seed((4, 4), RED_BIRD)
+        game = Game(
+            board,
+            [Player("Alice", rack=[NAVY_TURTLE]),
+             Player("Bob", rack=[NAVY_TURTLE, NAVY_TURTLE])],
+            0,
+        )
+        game.end_turn()
+    else:
+        board = Board()
+        board.seed((4, 4), RED_BIRD)
+        alice = Player("Alice", rack=[NAVY_TURTLE])
+        game = Game(
+            board,
+            [alice, Player("Bob", rack=[NAVY_TURTLE])],
+            0,
+            clock=ChessClock(ChessPreset.BULLET),
+            time_source=lambda: 1000.0,
+        )
+        game._clock._anchor = 0.0
+        game.update_clock()
+    assert game.game_over is True
+    before = snapshot(game)
+    assert game.can_undo is False
+    assert game.undo() is False
+    assert snapshot(game) == before
+
+
+def test_undo_restores_wind_play_and_discard_pile():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice",
+        pool=[NAVY_TURTLE],
+        rack=[WIND_TILE, RED_TURTLE],
+        sunstones=2,
+    )
+    game = Game(board, [alice, Player("Bob")], 0)
+    game.play_wind_tile(0, (4, 4), (4, 5))
+    assert game.board.tile_at((4, 4)) is None
+    assert game.board.tile_at((4, 5)) is RED_BIRD
+    assert game.wind_discard_pile == [WIND_TILE]
+    assert game._free_moves == 1
+    assert game.undo() is True
+    assert game.board.tile_at((4, 4)) is RED_BIRD
+    assert game.board.tile_at((4, 5)) is None
+    assert game.wind_discard_pile == []
+    assert alice.rack == [WIND_TILE, RED_TURTLE]
+    assert game._free_moves == 0
+    assert game._turn_placements == 0
+
+
+def test_undo_exchange_restores_rack_pool_order_and_payment():
+    alice = Player(
+        "Alice",
+        pool=[YELLOW_TURTLE, PURPLE_BIRD, TEAL_BIRD],
+        rack=[RED_BIRD, NAVY_TURTLE],
+        sunstones=2,
+        halfstones=2,
+    )
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    game = Game(board, [alice, Player("Bob")], 0, rng=random.Random(2024))
+    game.place_tile(0, (4, 5))
+    before = snapshot(game)
+    game.exchange_tiles([0], payment=Payment.SUNSTONE)
+    assert game.undo() is True
+    assert snapshot(game) == before
+    assert alice.rack == [NAVY_TURTLE]
+    assert alice.pool == [YELLOW_TURTLE, PURPLE_BIRD, TEAL_BIRD]
+
+
+def test_undo_buy_back_wind_restores_discard_position_and_sunstones():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice",
+        pool=[],
+        rack=[WIND_TILE, RED_TURTLE],
+        sunstones=5,
+    )
+    game = Game(board, [alice, Player("Bob")], 0)
+    game.play_wind_tile(0, (4, 4), (4, 5))
+    # Put a second wind tile below the bought one so position matters.
+    other_wind = WIND_TILE
+    game._wind_discard.insert(0, other_wind)
+    game.grant_free_move()
+    before_buy = snapshot(game)
+    game.buy_back_wind()
+    assert game.wind_discard_pile == [other_wind]
+    assert game.undo() is True
+    assert snapshot(game) == before_buy
+    assert game.wind_discard_pile == [other_wind, WIND_TILE]
+    assert alice.sunstones == 5
+
+
+def test_undo_across_end_turn_restores_previous_player_cap_and_refill():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice",
+        pool=[NAVY_TURTLE],
+        rack=[RED_TURTLE],
+        sunstones=5,
+    )
+    bob = Player("Bob", pool=[], rack=[RED_BIRD])
+    game = Game(board, [alice, bob], 0)
+    assert game.place_tile(0, (4, 5)) == Award(0, 0)
+    assert alice.sunstones == 5
+    game.end_turn()
+    assert alice.sunstones == 3
+    assert alice.rack == [NAVY_TURTLE]
+    assert game.current_player is bob
+    assert game.undo() is True
+    assert game.current_player is alice
+    assert alice.sunstones == 5
+    assert alice.rack == [RED_TURTLE]
+    assert alice.pool == [NAVY_TURTLE]
+    assert game.board.tile_at((4, 5)) is None
+    assert game._turn_placements == 0
+    assert game._no_progress_turns == 0
+    assert game._turn_had_progress is False
+
+
+def test_pass_with_no_action_adds_no_undo_step():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", rack=[RED_TURTLE, NAVY_TURTLE])
+    bob = Player("Bob", rack=[NAVY_BIRD])
+    game = Game(board, [alice, bob], 0)
+    game.place_tile(0, (4, 5))
+    game.end_turn()
+    game.pass_turn()
+    assert game.current_player is alice
+    assert game.undo() is True
+    assert game.current_player is alice
+    assert game.board.tile_at((4, 5)) is None
+    assert game.can_undo is False
+
+
+def test_undo_across_turn_timer_expiry_restores_turn_and_time():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice", pool=[WIND_TILE], rack=[RED_TURTLE], sunstones=5
+    )
+    bob = Player("Bob", pool=[], rack=[RED_BIRD])
+    source = FakeTimeSource()
+    game = Game(
+        board,
+        [alice, bob],
+        0,
+        clock=TurnTimer(),
+        time_source=source,
+    )
+    source.advance(10)
+    game.place_tile(0, (4, 5))
+    source.advance(50)
+    assert game.update_clock() is True
+    assert game.current_player is bob
+    assert game.clock.remaining_seconds == 60.0
+    assert alice.sunstones == 3
+    assert alice.rack == [WIND_TILE]
+    assert game.undo() is True
+    assert game.current_player is alice
+    assert game.clock.remaining_seconds == 50.0
+    assert game.clock.active_player is alice
+    assert game.board.tile_at((4, 5)) is None
+    assert alice.rack == [RED_TURTLE]
+    assert alice.pool == [WIND_TILE]
+    assert alice.sunstones == 5
+    source.advance(5)
+    assert game.clock.remaining_seconds == 45.0
+
+
+def test_undo_restores_chess_clock_banks_and_increment():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", pool=[WIND_TILE], rack=[RED_TURTLE])
+    bob = Player("Bob", rack=[RED_BIRD])
+    source = FakeTimeSource()
+    game = Game(
+        board,
+        [alice, bob],
+        0,
+        clock=ChessClock(ChessPreset.REGULATION),
+        time_source=source,
+    )
+    source.advance(10)
+    game.place_tile(0, (4, 5))
+    source.advance(5)
+    game.end_turn()
+    assert game.current_player is bob
+    assert game.clock.remaining_seconds == (291.0, 300.0)
+    source.advance(20)
+    assert game.undo() is True
+    assert game.current_player is alice
+    assert game.clock.remaining_seconds == (290.0, 300.0)
+    assert game.clock.active_player is alice
+    source.advance(3)
+    assert game.clock.remaining_seconds == (287.0, 300.0)
+
+
+def test_undo_exchange_with_seeded_rng_repeats_same_rack_and_pool():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice",
+        pool=[YELLOW_TURTLE, PURPLE_BIRD, TEAL_BIRD, GREEN_BIRD],
+        rack=[RED_TURTLE, NAVY_BIRD, NAVY_TURTLE],
+        sunstones=2,
+    )
+    game = Game(board, [alice, Player("Bob")], 0, rng=random.Random(2024))
+    game.exchange_tiles([0])
+    first_rack = list(alice.rack)
+    first_pool = list(alice.pool)
+    assert game.undo() is True
+    game.exchange_tiles([0])
+    assert alice.rack == first_rack
+    assert alice.pool == first_pool
+
+
+def test_undo_restores_exact_counters_flags_and_identities_after_turns():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice",
+        pool=[NAVY_TURTLE, GREEN_TURTLE],
+        rack=[RED_TURTLE, RED_BIRD],
+        sunstones=2,
+        halfstones=2,
+    )
+    bob = Player(
+        "Bob",
+        pool=[],
+        rack=[NAVY_TURTLE, RED_BIRD],
+        sunstones=5,
+    )
+    game = Game(board, [alice, bob], 0)
+    players_before = [game.players[0], game.players[1]]
+    assert game.place_tile(0, (4, 5)) == Award(0, 0)
+    assert game.place_tile(0, (4, 6), payment=Payment.HALFSTONES) == Award(0, 0)
+    assert game._turn_placements == 2
+    assert game._turn_had_progress is True
+    assert alice.halfstones == 0
+
+    game.end_turn()
+    game.end_turn()
+    assert game.current_player is alice
+    assert game._no_progress_turns == 1
+    assert game._turn_placements == 0
+    assert game._turn_had_progress is False
+
+    assert game.undo() is True
+
+    assert game.current_player is alice
+    assert game.players[0] is players_before[0]
+    assert game.players[1] is players_before[1]
+    assert game.board.tile_at((4, 5)) is RED_TURTLE
+    assert game.board.tile_at((4, 6)) is None
+    assert alice.rack == [RED_BIRD]
+    assert alice.pool == [NAVY_TURTLE, GREEN_TURTLE]
+    assert alice.sunstones == 2
+    assert alice.halfstones == 2
+    assert bob.rack == [NAVY_TURTLE, RED_BIRD]
+    assert bob.sunstones == 5
+    assert game._turn_placements == 1
+    assert game._free_moves == 0
+    assert game._turn_had_progress is True
+    assert game._no_progress_turns == 0
+
+
+def test_illegal_action_between_completed_actions_adds_no_undo_step():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player(
+        "Alice",
+        pool=[NAVY_TURTLE],
+        rack=[RED_TURTLE, RED_BIRD],
+        halfstones=2,
+    )
+    game = Game(board, [alice, Player("Bob", rack=[NAVY_TURTLE])], 0)
+    game.place_tile(0, (4, 5))
+    with pytest.raises(ValueError):
+        game.place_tile(0, (8, 8))
+    game.place_tile(0, (4, 6), payment=Payment.HALFSTONES)
+    with pytest.raises(ValueError):
+        game.place_tile(0, (8, 7), payment=Payment.HALFSTONES)
+    assert game.undo() is True
+    assert game.board.tile_at((4, 5)) is RED_TURTLE
+    assert game.board.tile_at((4, 6)) is None
+    assert alice.rack == [RED_BIRD]
+    assert alice.halfstones == 2
+    assert game.can_undo is True
+    assert game.undo() is True
+    assert game.board.tile_at((4, 5)) is None
+    assert alice.rack == [RED_TURTLE, RED_BIRD]
+    assert game.can_undo is False
+
+
+def test_unsnapshotable_rng_allows_actions_without_undo():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", rack=[RED_TURTLE], pool=[NAVY_TURTLE])
+    game = Game(board, [alice, Player("Bob")], 0, rng=random.SystemRandom())
+    game.place_tile(0, (4, 5))
+    assert game.board.tile_at((4, 5)) is RED_TURTLE
+    assert game.can_undo is False
+    assert game.undo() is False
+
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", rack=[WIND_TILE, RED_TURTLE])
+    game = Game(board, [alice, Player("Bob")], 0, rng=random.SystemRandom())
+    game.play_wind_tile(0, (4, 4), (4, 5))
+    assert game.board.tile_at((4, 5)) is RED_BIRD
+    assert game.can_undo is False
+
+    alice = Player("Alice", rack=[RED_TURTLE], pool=[NAVY_TURTLE])
+    game = Game(
+        Board(), [alice, Player("Bob")], 0, rng=random.SystemRandom()
+    )
+    game.exchange_tiles([0])
+    assert alice.rack == [NAVY_TURTLE]
+    assert alice.pool == [RED_TURTLE]
+    assert game.can_undo is False
+
+
+def test_unsnapshotable_ai_rng_disables_undo():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", rack=[RED_TURTLE])
+    game = Game(
+        board,
+        [alice, Player("Bob")],
+        0,
+        ai_rng=random.SystemRandom(),
+    )
+    game.place_tile(0, (4, 5))
+    assert game.board.tile_at((4, 5)) is RED_TURTLE
+    assert game.can_undo is False
+    assert game.undo() is False
