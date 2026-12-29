@@ -467,11 +467,13 @@ def test_hard_wind_heavy_decision_bounds_deepcopy_work(monkeypatch):
         return original_deepcopy(value, *args, **kwargs)
 
     monkeypatch.setattr(copy, "deepcopy", counting_deepcopy)
+    rng_state = game._rng.getstate()
 
     action = game.ai.next_action()
 
     assert action is not None
     assert calls <= 60
+    assert game._rng.getstate() == rng_state
 
 
 def test_seeded_game_repeats_computer_action_sequence():
@@ -565,11 +567,13 @@ def test_hard_lookahead_leaves_real_game_state_and_history_unchanged(monkeypatch
         return original_deepcopy(value, *args, **kwargs)
 
     monkeypatch.setattr(copy, "deepcopy", counting_deepcopy)
+    rng_state = game._rng.getstate()
 
     action = game.ai.next_action()
 
     assert action is not None
     assert calls > 0
+    assert game._rng.getstate() == rng_state
     assert dict(game._board._tiles) == board_tiles
     assert [
         (list(member.rack), list(member.pool), member.sunstones, member.halfstones)
@@ -601,6 +605,7 @@ def test_deepcopy_has_no_undo_history_and_does_not_share_real_history():
     assert depth == 1
     assert game.can_undo is True
 
+    rng_state = game._rng.getstate()
     clone = copy.deepcopy(game)
     assert clone._history is None
     assert clone.can_undo is False
@@ -611,3 +616,29 @@ def test_deepcopy_has_no_undo_history_and_does_not_share_real_history():
     assert len(game._history) == depth
     assert game.can_undo is True
     assert game.board.tile_at((4, 6)) is None
+    assert game._rng.getstate() == rng_state
+
+
+def test_unsnapshotable_ai_rng_skips_checkpoint_and_still_chooses_action():
+    player = Player(
+        "Computer 1",
+        pool=[feather_tile(Color.YELLOW)],
+        rack=[feather_tile()],
+        kind=PlayerKind.COMPUTER,
+    )
+    other = Player("Human", pool=[feather_tile()], rack=[feather_tile()])
+    game = Game(
+        Board(),
+        [player, other],
+        0,
+        difficulty=Difficulty.EASY,
+        ai_rng=random.SystemRandom(),
+    )
+
+    action = game.ai.next_action()
+
+    assert action is not None
+    assert game.ai._rng_before_decision is None
+    action.apply(game)
+    assert game.can_undo is False
+    assert game.undo() is False

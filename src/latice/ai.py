@@ -22,6 +22,15 @@ _HARD_MAX_FOLLOW_UPS = 4
 type _RngState = tuple[int, tuple[int, ...], float | None]
 
 
+def _rng_supports_snapshot(rng: random.Random) -> bool:
+    try:
+        state = rng.getstate()
+        rng.setstate(state)
+    except NotImplementedError:
+        return False
+    return True
+
+
 def _neighbors(pos: tuple[int, int]):
     row, col = pos
     for dr, dc in NEIGHBOR_OFFSETS:
@@ -124,6 +133,7 @@ class ComputerPlayer:
         self._game = game
         self._difficulty = difficulty
         self._rng = rng if rng is not None else random.Random()
+        self._can_snapshot_rng = _rng_supports_snapshot(self._rng)
         self._rng_before_decision: _RngState | None = None
 
     @property
@@ -143,7 +153,9 @@ class ComputerPlayer:
         self._rng_before_decision = None
 
     def next_action(self) -> Action | None:
-        self._rng_before_decision = self._rng.getstate()
+        self._rng_before_decision = (
+            self._rng.getstate() if self._can_snapshot_rng else None
+        )
         game = self._game
         if game.game_over:
             return None

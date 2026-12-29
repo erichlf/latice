@@ -2384,6 +2384,7 @@ class GameScreen(Screen):
     def _reset_computer_turn(self) -> None:
         self._computer_timer = 0.0
         self._computer_turn_player: object | None = None
+        self._skip_computer_dt = False
 
     @staticmethod
     def _is_computer_player(player: object) -> bool:
@@ -2668,7 +2669,10 @@ class GameScreen(Screen):
         if current is not self._computer_turn_player:
             self._computer_turn_player = current
             self._computer_timer = 0.0
-        self._computer_timer += dt
+        if self._skip_computer_dt:
+            self._skip_computer_dt = False
+        else:
+            self._computer_timer += dt
         if self._computer_timer < COMPUTER_ACTION_DELAY:
             return
         if game.game_over or not self._is_computer_turn(game):
@@ -2984,6 +2988,7 @@ class GameScreen(Screen):
             return
         self._cancel()
         self._reset_computer_turn()
+        self._skip_computer_dt = True
 
     def _cancel(self) -> None:
         self.pending_action = None

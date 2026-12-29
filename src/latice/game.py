@@ -6,7 +6,13 @@ from dataclasses import dataclass, replace
 from enum import Enum, auto
 from typing import NamedTuple
 
-from latice.ai import ComputerPlayer, Difficulty, PlayerKind, _RngState
+from latice.ai import (
+    ComputerPlayer,
+    Difficulty,
+    PlayerKind,
+    _RngState,
+    _rng_supports_snapshot,
+)
 from latice.board import BOARD_SIZE, Board
 from latice.clock import (
     ChessClock,
@@ -128,6 +134,9 @@ class Game:
         self._clock = clock
         self._difficulty = difficulty
         self._ai = ComputerPlayer(self, difficulty, ai_rng)
+        self._snapshot_supported = (
+            _rng_supports_snapshot(self._rng) and self._ai._can_snapshot_rng
+        )
         self._history: list[_UndoSnapshot] | None = []
         self._time_source: Callable[[], float] | None = None
         if clock is not None:
@@ -229,7 +238,7 @@ class Game:
         return clone
 
     def _capture_snapshot(self) -> _UndoSnapshot | None:
-        if self._history is None:
+        if self._history is None or not self._snapshot_supported:
             return None
         ai_rng_state = self._ai._snapshot_rng_state(
             consume_checkpoint=(

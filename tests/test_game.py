@@ -3271,3 +3271,47 @@ def test_illegal_action_between_completed_actions_adds_no_undo_step():
     assert game.board.tile_at((4, 5)) is None
     assert alice.rack == [RED_TURTLE, RED_BIRD]
     assert game.can_undo is False
+
+
+def test_unsnapshotable_rng_allows_actions_without_undo():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", rack=[RED_TURTLE], pool=[NAVY_TURTLE])
+    game = Game(board, [alice, Player("Bob")], 0, rng=random.SystemRandom())
+    game.place_tile(0, (4, 5))
+    assert game.board.tile_at((4, 5)) is RED_TURTLE
+    assert game.can_undo is False
+    assert game.undo() is False
+
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", rack=[WIND_TILE, RED_TURTLE])
+    game = Game(board, [alice, Player("Bob")], 0, rng=random.SystemRandom())
+    game.play_wind_tile(0, (4, 4), (4, 5))
+    assert game.board.tile_at((4, 5)) is RED_BIRD
+    assert game.can_undo is False
+
+    alice = Player("Alice", rack=[RED_TURTLE], pool=[NAVY_TURTLE])
+    game = Game(
+        Board(), [alice, Player("Bob")], 0, rng=random.SystemRandom()
+    )
+    game.exchange_tiles([0])
+    assert alice.rack == [NAVY_TURTLE]
+    assert alice.pool == [RED_TURTLE]
+    assert game.can_undo is False
+
+
+def test_unsnapshotable_ai_rng_disables_undo():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", rack=[RED_TURTLE])
+    game = Game(
+        board,
+        [alice, Player("Bob")],
+        0,
+        ai_rng=random.SystemRandom(),
+    )
+    game.place_tile(0, (4, 5))
+    assert game.board.tile_at((4, 5)) is RED_TURTLE
+    assert game.can_undo is False
+    assert game.undo() is False

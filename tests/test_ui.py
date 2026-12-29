@@ -9699,11 +9699,34 @@ def test_game_screen_undo_during_computer_turn_ignores_other_input_and_resumes(
     assert screen._computer_timer == 0.0
     assert screen._computer_turn_player is None
 
+    screen.update(0.0)
     screen.update(0.59)
     assert game.board.tile_at((4, 4)) is None
     screen.update(0.01)
     assert game.board.tile_at((4, 4)) == placed
     assert game.can_undo is True
+
+
+def test_game_screen_undo_during_computer_turn_skips_current_frame_dt():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    refill = Tile(Color.RED, Shape.FLOWER)
+    game = make_computer_game(first_rack=[tile], first_pool=[refill])
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    buttons = panel_button_rects(layout, theme)
+
+    screen.update(0.6)
+    assert game.board.tile_at((4, 4)) == tile
+    click_center(screen, buttons[1])
+    assert game.board.tile_at((4, 4)) is None
+
+    screen.update(1.0)
+    assert game.board.tile_at((4, 4)) is None
+    assert screen._computer_timer == 0.0
+    screen.update(0.59)
+    assert game.board.tile_at((4, 4)) is None
+    screen.update(0.01)
+    assert game.board.tile_at((4, 4)) == tile
 
 
 def test_game_screen_undo_during_computer_turn_can_return_to_human_player():
