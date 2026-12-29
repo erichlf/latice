@@ -644,7 +644,8 @@ class Game:
         # decline wind shifts that do not enable a placement, so a full round
         # without a placement, wind play, or wind purchase would repeat forever.
         stalled = (
-            self._no_progress_turns >= len(active)
+            end_reason is not EndReason.RESIGN
+            and self._no_progress_turns >= len(active)
             and any(
                 member.kind is PlayerKind.COMPUTER for member in active
             )
