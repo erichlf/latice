@@ -498,3 +498,36 @@ def test_match_rejects_chess_clock_outside_two_players(timed, player_count):
 def test_match_rejects_non_timed_mode(timed):
     with pytest.raises(TypeError):
         MatchSeries(["Alice", "Bob"], 0, MatchKind.NORMAL, seed=1, timed=timed)
+
+
+def test_match_series_defaults_to_all_human_normal():
+    from latice.ai import Difficulty, PlayerKind
+
+    series = MatchSeries(["Alice", "Bob"], 0, MatchKind.NORMAL, seed=1)
+
+    assert series.current_game.difficulty is Difficulty.NORMAL
+    assert [player.kind for player in series.current_game.players] == [
+        PlayerKind.HUMAN,
+        PlayerKind.HUMAN,
+    ]
+
+
+def test_match_series_passes_kinds_and_difficulty_to_every_game():
+    from latice.ai import Difficulty, PlayerKind
+
+    kinds = [PlayerKind.COMPUTER, PlayerKind.HUMAN, PlayerKind.COMPUTER]
+    series = MatchSeries(
+        ["Computer 1", "Alice", "Computer 2"],
+        0,
+        MatchKind.NORMAL,
+        seed=5,
+        kinds=kinds,
+        difficulty=Difficulty.HARD,
+    )
+    for game_number in range(2):
+        game = series.current_game
+        assert game.difficulty is Difficulty.HARD
+        assert [player.kind for player in game.players] == kinds
+        finish(series, "Alice")
+        if game_number == 0:
+            assert series.current_game is not None

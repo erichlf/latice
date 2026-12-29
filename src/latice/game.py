@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum, auto
 
+from latice.ai import ComputerPlayer, Difficulty
 from latice.board import BOARD_SIZE, Board
 from latice.clock import ChessClock, TurnTimer
 from latice.player import Player
@@ -48,6 +49,8 @@ class Game:
         mode: ScoringMode = ScoringMode.STANDARD,
         clock: TurnTimer | ChessClock | None = None,
         time_source: Callable[[], float] | None = None,
+        difficulty: Difficulty = Difficulty.NORMAL,
+        ai_rng: random.Random | None = None,
     ) -> None:
         if not isinstance(board, Board):
             raise TypeError("board must be a Board")
@@ -77,6 +80,10 @@ class Game:
             raise ValueError("time_source requires a clock")
         if isinstance(clock, ChessClock) and len(players) != 2:
             raise ValueError("chess clock requires exactly two players")
+        if not isinstance(difficulty, Difficulty):
+            raise TypeError("difficulty must be a Difficulty")
+        if ai_rng is not None and not isinstance(ai_rng, random.Random):
+            raise TypeError("ai_rng must be a random.Random or None")
         self._board = board
         self._players = list(players)
         self._current_index = first_player_index
@@ -87,6 +94,8 @@ class Game:
         self._outcome: Outcome | None = None
         self._wind_discard: list[Tile] = []
         self._clock = clock
+        self._difficulty = difficulty
+        self._ai = ComputerPlayer(self, difficulty, ai_rng)
         self._time_source: Callable[[], float] | None = None
         if clock is not None:
             source = time_source if time_source is not None else time.monotonic
@@ -106,6 +115,18 @@ class Game:
     @property
     def clock(self) -> TurnTimer | ChessClock | None:
         return self._clock
+
+    @property
+    def difficulty(self) -> Difficulty:
+        return self._difficulty
+
+    @property
+    def ai(self) -> ComputerPlayer:
+        return self._ai
+
+    @property
+    def mode(self) -> ScoringMode:
+        return self._mode
 
     @property
     def players(self) -> list[Player]:

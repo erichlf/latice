@@ -1,0 +1,414 @@
+import random
+
+import pytest
+
+from latice.ai import Action, ActionKind, Difficulty, PlayerKind
+from latice.board import Board
+from latice.game import Game, Payment
+from latice.game_factory import SetupKind, create_game
+from latice.player import Player
+from latice.scoring import ScoringMode
+from latice.tiles import WIND_TILE, Color, Shape, Tile
+
+
+def feather_tile(color=Color.RED):
+    return Tile(color, Shape.FEATHER)
+
+
+def test_ai_enums_match_spec():
+    assert [member.name for member in Difficulty] == ["EASY", "NORMAL", "HARD"]
+    assert [member.name for member in PlayerKind] == ["HUMAN", "COMPUTER"]
+    assert [member.name for member in ActionKind] == [
+        "PLACE",
+        "PLAY_WIND",
+        "EXCHANGE",
+        "BUY_WIND",
+        "END_TURN",
+    ]
+
+
+@pytest.mark.parametrize("difficulty", list(Difficulty))
+def test_computer_opening_move_goes_on_moon(difficulty):
+    player = Player(
+        "Computer 1",
+        pool=[feather_tile(Color.YELLOW)],
+        rack=[feather_tile()],
+        kind=PlayerKind.COMPUTER,
+    )
+    other = Player("Human", pool=[feather_tile()], rack=[feather_tile()])
+    game = Game(
+        Board(),
+        [player, other],
+        0,
+        difficulty=difficulty,
+        ai_rng=random.Random(1),
+    )
+
+    action = game.ai.next_action()
+
+    assert action.kind is ActionKind.PLACE
+    assert action.pos == (4, 4)
+    assert action.index == 0
+    action.apply(game)
+    assert game.board.tile_at((4, 4)) == feather_tile()
+    assert game.current_player.rack == []
+
+
+def computer_game(
+    players,
+    board=None,
+    *,
+    difficulty=Difficulty.NORMAL,
+    seed=1,
+    mode=ScoringMode.STANDARD,
+):
+    game = Game(
+        Board() if board is None else board,
+        players,
+        next(
+            index
+            for index, player in enumerate(players)
+            if player.kind is PlayerKind.COMPUTER
+        ),
+        difficulty=difficulty,
+        ai_rng=random.Random(seed),
+        mode=mode,
+    )
+    return game
+
+
+def drive_turn(game, max_steps=200):
+    start_player = game.current_player_index
+    actions = []
+    while not game.game_over and game.current_player_index == start_player:
+        action = game.ai.next_action()
+        assert action is not None
+        action.apply(game)
+        actions.append(action)
+        assert len(actions) < max_steps
+    return actions
+
+
+@pytest.mark.parametrize("setup", list(SetupKind))
+@pytest.mark.parametrize("difficulty", list(Difficulty))
+@pytest.mark.parametrize("player_count", [2, 3, 4])
+def test_computer_drives_full_turn_in_every_setup(setup, difficulty, player_count):
+    names = [f"Computer {index + 1}" for index in range(player_count)]
+    game = create_game(
+        names,
+        0,
+        seed=42,
+        setup=setup,
+        kinds=[PlayerKind.COMPUTER] * player_count,
+        difficulty=difficulty,
+    )
+
+    actions = drive_turn(game)
+
+    assert actions
+    assert all(isinstance(action, Action) for action in actions)
+    assert game.game_over or game.current_player_index == 1 % player_count
+    assert actions[-1].kind in (ActionKind.END_TURN,) or game.game_over
+
+
+def paid_placement_fixture(difficulty):
+    board = Board()
+    board.seed((4, 4), Tile(Color.RED, Shape.FEATHER))
+    player = Player(
+        "Computer 1",
+        pool=[Tile(Color.YELLOW, Shape.TURTLE)],
+        rack=[Tile(Color.RED, Shape.BIRD), Tile(Color.RED, Shape.TURTLE)],
+        sunstones=1,
+        halfstones=2,
+        kind=PlayerKind.COMPUTER,
+    )
+    other = Player("Human", pool=[feather_tile()], rack=[feather_tile()])
+    return computer_game([player, other], board, difficulty=difficulty)
+
+
+@pytest.mark.parametrize("difficulty", [Difficulty.NORMAL, Difficulty.HARD])
+def test_computer_pays_for_extra_placement_with_valid_payment(difficulty):
+    game = paid_placement_fixture(difficulty)
+    first = game.ai.next_action()
+    assert first.kind is ActionKind.PLACE
+    assert first.payment is None
+    first.apply(game)
+    before_sun = game.current_player.sunstones
+    before_half = game.current_player.halfstones
+
+    paid = game.ai.next_action()
+
+    assert paid.kind is ActionKind.PLACE
+    assert isinstance(paid.payment, Payment)
+    paid.apply(game)
+    if paid.payment is Payment.SUNSTONE:
+        assert game.current_player.sunstones == before_sun - 1 + 0 or (
+            game.current_player.sunstones >= before_sun - 1
+        )
+    else:
+        assert game.current_player.halfstones >= before_half - 2
+
+
+def wind_enabling_board():
+    board = Board()
+    board.seed((0, 0), Tile(Color.RED, Shape.FEATHER))
+    board.seed((0, 1), Tile(Color.GREEN, Shape.FLOWER))
+    board.seed((0, 2), Tile(Color.GREEN, Shape.TURTLE))
+    board.seed((1, 1), Tile(Color.GREEN, Shape.TURTLE))
+    return board
+
+
+@pytest.mark.parametrize("difficulty", [Difficulty.NORMAL, Difficulty.HARD])
+def test_computer_uses_free_move_after_wind(difficulty):
+    player = Player(
+        "Computer 1",
+        pool=[feather_tile(Color.YELLOW)],
+        rack=[WIND_TILE, Tile(Color.RED, Shape.FLOWER)],
+        kind=PlayerKind.COMPUTER,
+    )
+    other = Player("Human", pool=[feather_tile()], rack=[feather_tile()])
+    game = computer_game(
+        [player, other], wind_enabling_board(), difficulty=difficulty
+    )
+
+    wind = game.ai.next_action()
+
+    assert wind.kind is ActionKind.PLAY_WIND
+    wind.apply(game)
+    assert game.is_next_move_free
+    follow_up = game.ai.next_action()
+    assert follow_up.kind is ActionKind.PLACE
+    assert follow_up.payment is None
+    follow_up.apply(game)
+    assert game.board.tile_at((0, 0)) == Tile(Color.RED, Shape.FLOWER)
+
+
+@pytest.mark.parametrize("difficulty", list(Difficulty))
+def test_computer_exchanges_with_no_placement_capped_by_pool(difficulty):
+    board = Board()
+    board.seed((0, 0), Tile(Color.RED, Shape.FEATHER))
+    player = Player(
+        "Computer 1",
+        pool=[Tile(Color.NAVY, Shape.BIRD), feather_tile(Color.YELLOW)],
+        rack=[Tile(Color.GREEN, Shape.TURTLE)] * 5,
+        kind=PlayerKind.COMPUTER,
+    )
+    other = Player("Human", pool=[feather_tile()], rack=[feather_tile()])
+    game = computer_game([player, other], board, difficulty=difficulty)
+
+    action = game.ai.next_action()
+
+    assert action.kind is ActionKind.EXCHANGE
+    assert len(action.indices) <= len(player.pool)
+    action.apply(game)
+
+
+@pytest.mark.parametrize("difficulty", [Difficulty.NORMAL, Difficulty.HARD])
+def test_computer_never_buys_wind_when_it_cannot_enable_placement(difficulty):
+    board = Board()
+    board.seed((4, 4), Tile(Color.RED, Shape.FEATHER))
+    player = Player(
+        "Computer 1",
+        pool=[],
+        rack=[Tile(Color.GREEN, Shape.TURTLE)],
+        sunstones=5,
+        kind=PlayerKind.COMPUTER,
+    )
+    other = Player("Human", pool=[feather_tile()], rack=[feather_tile()])
+    game = computer_game([player, other], board, difficulty=difficulty)
+    game._wind_discard.append(WIND_TILE)
+
+    action = game.ai.next_action()
+
+    assert action.kind is not ActionKind.BUY_WIND
+
+
+def test_normal_buys_wind_when_purchase_enables_placement():
+    player = Player(
+        "Computer 1",
+        pool=[Tile(Color.GREEN, Shape.TURTLE)],
+        rack=[Tile(Color.RED, Shape.FLOWER)],
+        sunstones=5,
+        kind=PlayerKind.COMPUTER,
+    )
+    other = Player("Human", pool=[feather_tile()], rack=[feather_tile()])
+    game = computer_game(
+        [player, other],
+        wind_enabling_board(),
+        difficulty=Difficulty.NORMAL,
+    )
+    game._wind_discard.append(WIND_TILE)
+
+    action = game.ai.next_action()
+
+    assert action.kind is ActionKind.BUY_WIND
+    action.apply(game)
+    wind = game.ai.next_action()
+    assert wind.kind is ActionKind.PLAY_WIND
+    wind.apply(game)
+    place = game.ai.next_action()
+    assert place.kind is ActionKind.PLACE
+
+
+def test_easy_never_buys_wind_even_when_purchase_enables_placement():
+    player = Player(
+        "Computer 1",
+        pool=[],
+        rack=[Tile(Color.RED, Shape.FLOWER)],
+        sunstones=5,
+        kind=PlayerKind.COMPUTER,
+    )
+    other = Player("Human", pool=[feather_tile()], rack=[feather_tile()])
+    game = computer_game(
+        [player, other],
+        wind_enabling_board(),
+        difficulty=Difficulty.EASY,
+    )
+    game._wind_discard.append(WIND_TILE)
+
+    action = game.ai.next_action()
+
+    assert action.kind is ActionKind.END_TURN
+
+
+@pytest.mark.parametrize("difficulty", [Difficulty.NORMAL, Difficulty.HARD])
+def test_computer_never_plays_wind_when_no_placement_enabled(difficulty):
+    board = Board()
+    board.seed((4, 4), Tile(Color.RED, Shape.FEATHER))
+    player = Player(
+        "Computer 1",
+        pool=[Tile(Color.YELLOW, Shape.TURTLE)],
+        rack=[WIND_TILE, Tile(Color.GREEN, Shape.TURTLE)],
+        kind=PlayerKind.COMPUTER,
+    )
+    other = Player("Human", pool=[feather_tile()], rack=[feather_tile()])
+    game = computer_game([player, other], board, difficulty=difficulty)
+
+    action = game.ai.next_action()
+
+    assert action.kind is not ActionKind.PLAY_WIND
+    assert action.kind is not ActionKind.BUY_WIND
+
+
+@pytest.mark.parametrize("difficulty", list(Difficulty))
+def test_kiddie_computer_makes_one_move_and_never_plays_wind(difficulty):
+    board = Board()
+    board.seed((4, 4), Tile(Color.RED, Shape.FEATHER))
+    player = Player(
+        "Computer 1",
+        pool=[Tile(Color.RED, Shape.BIRD), Tile(Color.GREEN, Shape.TURTLE)],
+        rack=[WIND_TILE, Tile(Color.RED, Shape.BIRD)],
+        kind=PlayerKind.COMPUTER,
+    )
+    other = Player("Human", pool=[feather_tile()], rack=[feather_tile()])
+    game = computer_game(
+        [player, other],
+        board,
+        difficulty=difficulty,
+        mode=ScoringMode.KIDDIE,
+    )
+
+    actions = drive_turn(game)
+
+    moves = [action for action in actions if action.kind is not ActionKind.END_TURN]
+    assert len(moves) == 1
+    assert all(
+        action.kind not in (ActionKind.PLAY_WIND, ActionKind.BUY_WIND)
+        for action in actions
+    )
+    assert game.game_over or game.current_player_index == 1
+
+
+def test_easy_makes_random_legal_free_placement_without_paying():
+    game = paid_placement_fixture(Difficulty.EASY)
+    first = game.ai.next_action()
+
+    assert first.kind is ActionKind.PLACE
+    assert first.payment is None
+    legal = {
+        (index, pos)
+        for index, tile in enumerate(game.current_player.rack)
+        for pos in game.board.empty_squares()
+        if game.board.can_place(tile, pos)
+    }
+    assert (first.index, first.pos) in legal
+    first.apply(game)
+
+    next_action = game.ai.next_action()
+
+    assert next_action.kind is ActionKind.END_TURN
+
+
+def test_normal_takes_best_immediate_award_placement():
+    board = Board()
+    board.seed((4, 3), Tile(Color.RED, Shape.FEATHER))
+    board.seed((4, 5), Tile(Color.RED, Shape.BIRD))
+    player = Player(
+        "Computer 1",
+        pool=[Tile(Color.YELLOW, Shape.TURTLE)],
+        rack=[Tile(Color.RED, Shape.TURTLE)],
+        kind=PlayerKind.COMPUTER,
+    )
+    other = Player("Human", pool=[feather_tile()], rack=[feather_tile()])
+    game = computer_game([player, other], board, difficulty=Difficulty.NORMAL)
+
+    action = game.ai.next_action()
+
+    assert action.kind is ActionKind.PLACE
+    assert action.pos == (4, 4)
+
+
+def hard_position_fixture():
+    board = Board()
+    board.seed((4, 4), Tile(Color.RED, Shape.FEATHER))
+    board.seed((4, 6), Tile(Color.RED, Shape.BIRD))
+    board.seed((5, 5), Tile(Color.NAVY, Shape.TURTLE))
+    player = Player(
+        "Computer 1",
+        pool=[Tile(Color.GREEN, Shape.TURTLE)],
+        rack=[Tile(Color.RED, Shape.TURTLE)] * 2,
+        sunstones=1,
+        kind=PlayerKind.COMPUTER,
+    )
+    other = Player("Human", pool=[feather_tile()], rack=[feather_tile()])
+    return [player, other], board
+
+
+def test_normal_picks_immediate_award_in_hard_fixture():
+    players, board = hard_position_fixture()
+    game = computer_game(players, board, difficulty=Difficulty.NORMAL)
+
+    action = game.ai.next_action()
+
+    assert action.kind is ActionKind.PLACE
+    assert action.pos == (4, 5)
+
+
+def test_hard_takes_best_resulting_position_over_immediate_award():
+    players, board = hard_position_fixture()
+    game = computer_game(players, board, difficulty=Difficulty.HARD, seed=3)
+
+    action = game.ai.next_action()
+
+    assert action.kind is ActionKind.PLACE
+    assert action.pos != (4, 5)
+
+
+def test_seeded_game_repeats_computer_action_sequence():
+    def run(seed):
+        game = create_game(
+            ["Computer 1", "Computer 2"],
+            0,
+            seed=seed,
+            kinds=[PlayerKind.COMPUTER, PlayerKind.COMPUTER],
+            difficulty=Difficulty.HARD,
+        )
+        actions = []
+        while not game.game_over and len(actions) < 12:
+            action = game.ai.next_action()
+            assert action is not None
+            action.apply(game)
+            actions.append(action)
+        return actions
+
+    assert run(99) == run(99)

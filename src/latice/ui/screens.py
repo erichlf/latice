@@ -28,6 +28,12 @@ MAX_NAME_LENGTH = 40
 NAME_FIELD_TOP = 36
 NAME_FIELD_GAP = 2
 NAME_FIELD_STRIDE = NAME_FIELD_HEIGHT + NAME_FIELD_GAP
+KIND_TOGGLE_WIDTH = 88
+KIND_TOGGLE_GAP = 2
+KIND_TOGGLE_OFFSET = 8
+DIFFICULTY_BUTTON_WIDTH = 84
+DIFFICULTY_BUTTON_GAP = 4
+DIFFICULTY_OFFSET = 8
 RADIO_WIDTH = 400
 RADIO_HEIGHT = 20
 RADIO_TOP_GAP = 6
@@ -71,6 +77,7 @@ OVERLAY_REASON_HEIGHT = 24
 OVERLAY_COUNT_TOP = OVERLAY_REASON_TOP + OVERLAY_REASON_HEIGHT + OVERLAY_LINE_GAP
 OVERLAY_COUNT_HEIGHT = 18
 OVERLAY_SCRIM_RGBA = (0, 0, 0, 128)
+COMPUTER_ACTION_DELAY = 0.6
 # Copies EndReason values from latice.game. Keep in sync: UI modules
 # intentionally do not import the engine at runtime.
 REASON_IMMEDIATE_WIN = "IMMEDIATE_WIN"
@@ -261,9 +268,31 @@ class SetupMatch(Enum):
     CHAMPIONSHIP = auto()
 
 
+class SetupPlayerKind(Enum):
+    HUMAN = auto()
+    COMPUTER = auto()
+
+
+class SetupDifficulty(Enum):
+    EASY = auto()
+    NORMAL = auto()
+    HARD = auto()
+
+
 BOARD_OPTIONS = tuple(SetupBoard)
 TIMER_OPTIONS = tuple(SetupTimer)
 MATCH_OPTIONS = tuple(SetupMatch)
+PLAYER_KIND_OPTIONS = tuple(SetupPlayerKind)
+DIFFICULTY_OPTIONS = tuple(SetupDifficulty)
+PLAYER_KIND_LABELS = {
+    SetupPlayerKind.HUMAN: "Human",
+    SetupPlayerKind.COMPUTER: "Computer",
+}
+DIFFICULTY_LABELS = {
+    SetupDifficulty.EASY: "Easy",
+    SetupDifficulty.NORMAL: "Normal",
+    SetupDifficulty.HARD: "Hard",
+}
 
 BOARD_LABELS = {
     SetupBoard.STANDARD: "Standard",
@@ -347,6 +376,27 @@ class SetupConfig:
     board: SetupBoard
     timed: SetupTimer
     match: SetupMatch
+    kinds: tuple[SetupPlayerKind, ...] | None = None
+    difficulty: SetupDifficulty = SetupDifficulty.NORMAL
+
+    def __post_init__(self) -> None:
+        if self.kinds is None:
+            kinds = tuple(SetupPlayerKind.HUMAN for _ in self.names)
+        else:
+            if isinstance(self.kinds, (str, bytes)):
+                raise TypeError("kinds must be a sequence of SetupPlayerKind")
+            kinds = tuple(self.kinds)
+            if len(kinds) != len(self.names):
+                raise ValueError("kinds must match player count")
+            if not all(
+                isinstance(kind, SetupPlayerKind) for kind in kinds
+            ):
+                raise TypeError(
+                    "kinds must contain only SetupPlayerKind values"
+                )
+        object.__setattr__(self, "kinds", kinds)
+        if not isinstance(self.difficulty, SetupDifficulty):
+            raise TypeError("difficulty must be a SetupDifficulty")
 
 
 Starter = Callable[[SetupConfig], object]
@@ -602,6 +652,12 @@ class SetupScreen(Screen):
     def _set_name(self, slot: int, value: str) -> None:
         setattr(self, f"name_{slot}", value)
 
+    def _get_kind(self, slot: int) -> SetupPlayerKind:
+        return getattr(self, f"kind_{slot}")
+
+    def _is_computer(self, slot: int) -> bool:
+        return self._get_kind(slot) is SetupPlayerKind.COMPUTER
+
     def _append_name_text(self, slot: int, text: str) -> None:
         printable = "".join(char for char in text if char.isprintable())
         remaining = MAX_NAME_LENGTH - len(self._get_name(slot))
@@ -613,6 +669,9 @@ class SetupScreen(Screen):
 
     def _sync_text_input(self) -> None:
         should_be_active = self.focused_control.startswith("name_")
+        if should_be_active:
+            slot = int(self.focused_control.removeprefix("name_"))
+            should_be_active = not self._is_computer(slot)
         if should_be_active == self._text_input_active:
             return
         self._text_input_active = should_be_active
@@ -634,8 +693,13 @@ class SetupScreen(Screen):
 
     def _reset_form(self) -> None:
         self.player_count = 2
+        self._saved_names = {
+            slot: f"Player {slot}" for slot in range(1, 5)
+        }
         for slot in range(1, 5):
             self._set_name(slot, f"Player {slot}")
+            setattr(self, f"kind_{slot}", SetupPlayerKind.HUMAN)
+        self.difficulty = SetupDifficulty.NORMAL
         self.starting_player_index = 0
         for group in _MODE_GROUPS:
             setattr(self, group.attribute, group.options[0])
@@ -679,6 +743,21 @@ class SetupScreen(Screen):
             )
             for index in range(self.player_count)
         ]
+        self._kind_rects = []
+        for name_rect in self._name_rects:
+            human_rect = pygame.Rect(
+                name_rect.right + KIND_TOGGLE_OFFSET,
+                name_rect.y,
+                KIND_TOGGLE_WIDTH,
+                name_rect.height,
+            )
+            computer_rect = pygame.Rect(
+                human_rect.right + KIND_TOGGLE_GAP,
+                name_rect.y,
+                KIND_TOGGLE_WIDTH,
+                name_rect.height,
+            )
+            self._kind_rects.append((human_rect, computer_rect))
         if self._name_rects:
             radio_top = self._name_rects[-1].bottom + RADIO_TOP_GAP
         else:
@@ -692,6 +771,32 @@ class SetupScreen(Screen):
             )
             for index in range(self.player_count)
         ]
+        difficulty_x = form.left + RADIO_WIDTH + DIFFICULTY_OFFSET
+        difficulty_width = (
+            3 * DIFFICULTY_BUTTON_WIDTH + 2 * DIFFICULTY_BUTTON_GAP
+        )
+        self._difficulty_heading_rect = pygame.Rect(
+            difficulty_x,
+            radio_top,
+            difficulty_width,
+            MODE_HEADING_HEIGHT,
+        )
+        difficulty_buttons_top = (
+            self._difficulty_heading_rect.bottom + MODE_HEADING_GAP
+        )
+        self._difficulty_rects = [
+            pygame.Rect(
+                difficulty_x
+                + index * (DIFFICULTY_BUTTON_WIDTH + DIFFICULTY_BUTTON_GAP),
+                difficulty_buttons_top,
+                DIFFICULTY_BUTTON_WIDTH,
+                RADIO_HEIGHT,
+            )
+            for index in range(3)
+        ]
+        self._difficulty_group_rect = self._difficulty_heading_rect.unionall(
+            self._difficulty_rects
+        )
         if self._radio_rects:
             self._starting_rect = self._radio_rects[0].union(
                 self._radio_rects[-1]
@@ -844,12 +949,33 @@ class SetupScreen(Screen):
         name_y = count_top + l_count_h + l_name_gap
         name_layout: list[dict[str, object]] = []
         self._name_rects = []
+        self._kind_rects = []
+        kind_pair_width = 112 if compact else 140
+        kind_row_gap = 6 if compact else 8
+        kind_segment_gap = 2
+        kind_segment_width = (
+            kind_pair_width - kind_segment_gap
+        ) // 2
+        name_input_width = max(
+            24, left_width - kind_pair_width - kind_row_gap
+        )
+        kind_x = lx + left_width - kind_pair_width
         for _ in range(self.player_count):
             label_y = name_y
             input_y = label_y + label_height + label_field_gap
-            rect = pygame.Rect(lx, input_y, left_width, l_input_h)
+            rect = pygame.Rect(lx, input_y, name_input_width, l_input_h)
+            human_rect = pygame.Rect(
+                kind_x, input_y, kind_segment_width, l_input_h
+            )
+            computer_rect = pygame.Rect(
+                human_rect.right + kind_segment_gap,
+                input_y,
+                kind_pair_width - kind_segment_width - kind_segment_gap,
+                l_input_h,
+            )
             name_layout.append({"label_y": label_y, "rect": rect})
             self._name_rects.append(rect)
+            self._kind_rects.append((human_rect, computer_rect))
             name_y = rect.bottom + l_input_gap
 
         start_label_y = name_y + l_start_gap
@@ -868,6 +994,49 @@ class SetupScreen(Screen):
             if self._radio_rects
             else pygame.Rect(lx, start_y, left_width, 0)
         )
+        tip_rect = pygame.Rect(
+            lx, body_bottom - tip_h, left_width, tip_h
+        )
+        difficulty_pad = 4 if compact else 5
+        difficulty_label_h = 14 if compact else 16
+        difficulty_label_gap = 2 if compact else 4
+        difficulty_button_gap = 3 if compact else 4
+        self._difficulty_heading_rect = pygame.Rect(
+            tip_rect.x + difficulty_pad,
+            tip_rect.y + difficulty_pad,
+            tip_rect.width - 2 * difficulty_pad,
+            difficulty_label_h,
+        )
+        difficulty_buttons_top = (
+            self._difficulty_heading_rect.bottom + difficulty_label_gap
+        )
+        difficulty_buttons_width = tip_rect.width - 2 * difficulty_pad
+        difficulty_button_width = (
+            difficulty_buttons_width - 2 * difficulty_button_gap
+        ) // 3
+        difficulty_button_height = max(
+            12,
+            tip_rect.bottom
+            - difficulty_pad
+            - difficulty_buttons_top,
+        )
+        self._difficulty_rects = [
+            pygame.Rect(
+                tip_rect.x
+                + difficulty_pad
+                + index * (difficulty_button_width + difficulty_button_gap),
+                difficulty_buttons_top,
+                difficulty_button_width
+                if index < 2
+                else difficulty_buttons_width
+                - 2 * (difficulty_button_width + difficulty_button_gap),
+                difficulty_button_height,
+            )
+            for index in range(3)
+        ]
+        self._difficulty_group_rect = self._difficulty_heading_rect.unionall(
+            self._difficulty_rects
+        )
         metrics.update(
             lx=lx,
             rx=rx,
@@ -877,9 +1046,7 @@ class SetupScreen(Screen):
             count_top=count_top,
             name_layout=name_layout,
             start_label_y=start_label_y,
-            tip_rect=pygame.Rect(
-                lx, body_bottom - tip_h, left_width, tip_h
-            ),
+            tip_rect=tip_rect,
             hint_rect=hint_rect,
         )
 
@@ -962,6 +1129,35 @@ class SetupScreen(Screen):
         self.error_message = None
         self.hint_message = self._build_hint()
 
+    def _set_difficulty(self, value: SetupDifficulty) -> None:
+        if not isinstance(value, SetupDifficulty):
+            raise TypeError("difficulty must be a SetupDifficulty")
+        if value is self.difficulty:
+            return
+        self.difficulty = value
+        self.error_message = None
+
+    def _renumber_computers(self) -> None:
+        number = 0
+        for slot in range(1, self.player_count + 1):
+            if self._get_kind(slot) is SetupPlayerKind.COMPUTER:
+                number += 1
+                self._set_name(slot, f"Computer {number}")
+
+    def _set_kind(self, slot: int, kind: SetupPlayerKind) -> None:
+        if not isinstance(kind, SetupPlayerKind):
+            raise TypeError("kind must be a SetupPlayerKind")
+        if self._get_kind(slot) is kind:
+            return
+        if kind is SetupPlayerKind.COMPUTER:
+            self._saved_names[slot] = self._get_name(slot)
+        setattr(self, f"kind_{slot}", kind)
+        if kind is SetupPlayerKind.HUMAN:
+            self._set_name(slot, self._saved_names[slot])
+        self._renumber_computers()
+        self.error_message = None
+        self._sync_text_input()
+
     def _set_starting_index(self, new_index: int) -> None:
         if new_index == self.starting_player_index:
             return
@@ -976,9 +1172,14 @@ class SetupScreen(Screen):
             for slot in range(old_count + 1, new_count + 1):
                 if 1 <= slot <= 4:
                     self._set_name(slot, f"Player {slot}")
+                    self._saved_names[slot] = f"Player {slot}"
+                    setattr(self, f"kind_{slot}", SetupPlayerKind.HUMAN)
         self.player_count = new_count
         if not 0 <= self.starting_player_index < new_count:
             self.starting_player_index = 0
+        self._renumber_computers()
+        if self.focused_control not in self._focus_controls():
+            self._set_focus("count")
         self.error_message = None
         self._set_rects(self._layout)
 
@@ -1000,12 +1201,19 @@ class SetupScreen(Screen):
         if not self.focused_control.startswith("name_"):
             return
         slot = int(self.focused_control.removeprefix("name_"))
+        if self._is_computer(slot):
+            return
         self._append_name_text(slot, getattr(event, "text", ""))
         self.error_message = None
 
     def _focus_controls(self) -> list[str]:
-        names = [f"name_{index}" for index in range(1, self.player_count + 1)]
-        return ["count", *names, "starting", "board", "timed", "match", "start"]
+        controls = ["count"]
+        for slot in range(1, self.player_count + 1):
+            controls.extend((f"name_{slot}", f"kind_{slot}"))
+        controls.extend(
+            ["starting", "difficulty", "board", "timed", "match", "start"]
+        )
+        return controls
 
     def _set_focus(self, control: str) -> None:
         self.focused_control = control
@@ -1072,6 +1280,11 @@ class SetupScreen(Screen):
             self.board,
             self.timed,
             self.match,
+            kinds=tuple(
+                self._get_kind(slot)
+                for slot in range(1, self.player_count + 1)
+            ),
+            difficulty=self.difficulty,
         )
         result = self.starter(config)
         game, series = _unpack_starter_result(config, result)
@@ -1113,6 +1326,39 @@ class SetupScreen(Screen):
                 )
             elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
                 self._advance_focus()
+        elif self.focused_control.startswith("kind_"):
+            if event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                self._advance_focus()
+                return
+            if event.key in (pygame.K_LEFT, pygame.K_UP):
+                delta = -1
+            elif event.key in (pygame.K_RIGHT, pygame.K_DOWN):
+                delta = 1
+            else:
+                return
+            slot = int(self.focused_control.removeprefix("kind_"))
+            options = PLAYER_KIND_OPTIONS
+            current = self._get_kind(slot)
+            self._set_kind(
+                slot,
+                options[(options.index(current) + delta) % len(options)],
+            )
+        elif self.focused_control == "difficulty":
+            if event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                self._advance_focus()
+                return
+            if event.key in (pygame.K_LEFT, pygame.K_UP):
+                delta = -1
+            elif event.key in (pygame.K_RIGHT, pygame.K_DOWN):
+                delta = 1
+            else:
+                return
+            options = DIFFICULTY_OPTIONS
+            self._set_difficulty(
+                options[
+                    (options.index(self.difficulty) + delta) % len(options)
+                ]
+            )
         elif self.focused_control in _MODE_GROUPS_BY_CONTROL:
             if event.key in (pygame.K_RETURN, pygame.K_SPACE):
                 self._advance_focus()
@@ -1140,11 +1386,13 @@ class SetupScreen(Screen):
                 if event.key == pygame.K_LEFT:
                     index = max(0, index - 1)
                 else:
-                    index = min(controls.index("starting"), index + 1)
+                    index = min(len(controls) - 1, index + 1)
                 self._set_focus(controls[index])
             elif event.key == pygame.K_RETURN:
                 self._advance_focus()
             elif event.key == pygame.K_BACKSPACE:
+                if self._is_computer(slot):
+                    return
                 self._set_name(slot, self._get_name(slot)[:-1])
                 self.error_message = None
 
@@ -1156,12 +1404,25 @@ class SetupScreen(Screen):
                 return
         for index, rect in enumerate(self._name_rects):
             if rect.collidepoint(pos):
-                self._set_focus(f"name_{index + 1}")
+                if not self._is_computer(index + 1):
+                    self._set_focus(f"name_{index + 1}")
                 return
+        for index, pair in enumerate(self._kind_rects):
+            slot = index + 1
+            for kind, rect in zip(PLAYER_KIND_OPTIONS, pair):
+                if rect.collidepoint(pos):
+                    self._set_kind(slot, kind)
+                    self._set_focus(f"kind_{slot}")
+                    return
         for index, rect in enumerate(self._radio_rects):
             if rect.collidepoint(pos):
                 self._set_starting_index(index)
                 self._set_focus("starting")
+                return
+        for index, rect in enumerate(self._difficulty_rects):
+            if rect.collidepoint(pos):
+                self._set_difficulty(DIFFICULTY_OPTIONS[index])
+                self._set_focus("difficulty")
                 return
         for group in _MODE_GROUPS:
             rects = getattr(self, f"_{group.control}_rects")
@@ -1216,6 +1477,53 @@ class SetupScreen(Screen):
         if self.focused_control == group.control:
             pygame.draw.rect(surface, accent, group_rect, width=2)
 
+    def _draw_kind_toggles_plain(self, surface: pygame.Surface) -> None:
+        theme = self.theme
+        font = theme.get_font(16)
+        for index, pair in enumerate(self._kind_rects):
+            slot = index + 1
+            selected = self._get_kind(slot)
+            for option, rect in zip(PLAYER_KIND_OPTIONS, pair):
+                is_selected = option is selected
+                color = theme.accent if is_selected else theme.text
+                pygame.draw.rect(surface, color, rect, width=2)
+                self._blit_text(
+                    surface, font, PLAYER_KIND_LABELS[option], color, rect
+                )
+            if self.focused_control == f"kind_{slot}":
+                group_rect = pair[0].union(pair[1])
+                pygame.draw.rect(
+                    surface, theme.accent, group_rect.inflate(4, 4), width=2
+                )
+
+    def _draw_difficulty_plain(self, surface: pygame.Surface) -> None:
+        theme = self.theme
+        heading_font = theme.get_font(20)
+        button_font = theme.get_font(16)
+        self._blit_text(
+            surface,
+            heading_font,
+            "Difficulty",
+            theme.text,
+            self._difficulty_heading_rect,
+        )
+        for option, rect in zip(
+            DIFFICULTY_OPTIONS, self._difficulty_rects
+        ):
+            is_selected = option is self.difficulty
+            color = theme.accent if is_selected else theme.text
+            pygame.draw.rect(surface, color, rect, width=2)
+            self._blit_text(
+                surface, button_font, DIFFICULTY_LABELS[option], color, rect
+            )
+        if self.focused_control == "difficulty":
+            pygame.draw.rect(
+                surface,
+                theme.accent,
+                self._difficulty_group_rect.inflate(4, 4),
+                width=2,
+            )
+
     def draw(self, surface: pygame.Surface, layout: Layout) -> None:
         if self.theme.decorated:
             self._draw_themed(surface, layout)
@@ -1242,10 +1550,12 @@ class SetupScreen(Screen):
         for index, rect in enumerate(self._name_rects):
             slot = index + 1
             name = self._get_name(slot)
-            pygame.draw.rect(surface, text_color, rect, width=2)
-            self._blit_text(surface, font, name, text_color, rect)
+            color = self.theme.disabled if self._is_computer(slot) else text_color
+            pygame.draw.rect(surface, color, rect, width=2)
+            self._blit_text(surface, font, name, color, rect)
             if self.focused_control == f"name_{slot}":
                 pygame.draw.rect(surface, accent, rect, width=2)
+        self._draw_kind_toggles_plain(surface)
 
         for index, rect in enumerate(self._radio_rects):
             slot = index + 1
@@ -1277,6 +1587,7 @@ class SetupScreen(Screen):
             )
         if self.focused_control == "starting":
             pygame.draw.rect(surface, accent, self._starting_rect, width=2)
+        self._draw_difficulty_plain(surface)
 
         for group in _MODE_GROUPS:
             self._draw_mode_group(
@@ -1309,6 +1620,114 @@ class SetupScreen(Screen):
         )
         if self.focused_control == "start":
             pygame.draw.rect(surface, accent, self._start_rect, width=2)
+
+    def _draw_themed_kind_toggles(
+        self,
+        surface: pygame.Surface,
+        slot: int,
+        pair: tuple[pygame.Rect, pygame.Rect],
+        compact: bool,
+    ) -> None:
+        theme = self.theme
+        accent = theme.accent
+        muted = theme.muted  # type: ignore[attr-defined]
+        font = theme.bold_font(12 if compact else 13)  # type: ignore[attr-defined]
+        selected = self._get_kind(slot)
+        for option, rect in zip(PLAYER_KIND_OPTIONS, pair):
+            is_selected = option is selected
+            ocean.draw_round_rect(
+                surface,
+                rect,
+                radius=8,
+                fill=theme.option_selected_fill  # type: ignore[attr-defined]
+                if is_selected
+                else theme.segment_fill,  # type: ignore[attr-defined]
+                border=accent
+                if is_selected
+                else theme.segment_border,  # type: ignore[attr-defined]
+                border_width=2 if is_selected else 1,
+            )
+            label = self._fit_text(
+                font, PLAYER_KIND_LABELS[option], rect.width - 8
+            )
+            if label:
+                rendered = font.render(
+                    label, True, accent if is_selected else muted
+                )
+                surface.blit(
+                    rendered, rendered.get_rect(center=rect.center)
+                )
+        if self.focused_control == f"kind_{slot}":
+            group_rect = pair[0].union(pair[1])
+            ocean.draw_round_rect(
+                surface,
+                group_rect.inflate(6, 6),
+                radius=12,
+                fill=(0, 0, 0, 0),
+                border=accent,
+                border_width=2,
+            )
+
+    def _draw_themed_difficulty(
+        self, surface: pygame.Surface, compact: bool
+    ) -> None:
+        theme = self.theme
+        accent = theme.accent
+        muted = theme.muted  # type: ignore[attr-defined]
+        text = theme.text
+        tip: pygame.Rect = self._themed_metrics["tip_rect"]  # type: ignore[assignment]
+        ocean.draw_round_rect(
+            surface,
+            tip,
+            radius=10,
+            fill=theme.hint_fill,  # type: ignore[attr-defined]
+            border=theme.hint_border,  # type: ignore[attr-defined]
+            border_width=1,
+        )
+        heading_font = theme.bold_font(12 if compact else 13)  # type: ignore[attr-defined]
+        self._blit_text(
+            surface,
+            heading_font,
+            "Difficulty",
+            text,
+            self._difficulty_heading_rect,
+        )
+        button_font = theme.bold_font(11 if compact else 12)  # type: ignore[attr-defined]
+        for option, rect in zip(
+            DIFFICULTY_OPTIONS, self._difficulty_rects
+        ):
+            is_selected = option is self.difficulty
+            ocean.draw_round_rect(
+                surface,
+                rect,
+                radius=8,
+                fill=theme.option_selected_fill  # type: ignore[attr-defined]
+                if is_selected
+                else theme.option_fill,  # type: ignore[attr-defined]
+                border=accent
+                if is_selected
+                else theme.option_border,  # type: ignore[attr-defined]
+                border_width=2 if is_selected else 1,
+            )
+            label = self._fit_text(
+                button_font, DIFFICULTY_LABELS[option], rect.width - 6
+            )
+            if label:
+                rendered = button_font.render(
+                    label, True, accent if is_selected else muted
+                )
+                surface.blit(
+                    rendered, rendered.get_rect(center=rect.center)
+                )
+        if self.focused_control == "difficulty":
+            ocean.draw_round_rect(
+                surface,
+                tip.inflate(4, 4),
+                radius=12,
+                fill=(0, 0, 0, 0),
+                border=accent,
+                border_width=2,
+            )
 
     def _draw_themed(self, surface: pygame.Surface, layout: Layout) -> None:
         theme = self.theme
@@ -1399,12 +1818,19 @@ class SetupScreen(Screen):
                 pygame.Rect(rect.x, int(item["label_y"]), rect.width, 16),
             )
             focused = self.focused_control == f"name_{slot}"
+            computer = self._is_computer(slot)
             ocean.draw_round_rect(
                 surface,
                 rect,
                 radius=10,
                 fill=theme.input_fill,  # type: ignore[attr-defined]
-                border=accent if focused else theme.input_border,  # type: ignore[attr-defined]
+                border=accent
+                if focused
+                else (
+                    theme.segment_border  # type: ignore[attr-defined]
+                    if computer
+                    else theme.input_border  # type: ignore[attr-defined]
+                ),
                 border_width=2 if focused else 1,
             )
             radius = 11 if compact or self.player_count >= 4 else 12
@@ -1425,13 +1851,16 @@ class SetupScreen(Screen):
                 surface,
                 name_font,
                 name,
-                text,
+                muted if computer else text,
                 pygame.Rect(
                     rect.x + radius * 2 + 16,
                     rect.y,
-                    rect.width - radius * 2 - 22,
+                    max(0, rect.width - radius * 2 - 22),
                     rect.height,
                 ),
+            )
+            self._draw_themed_kind_toggles(
+                surface, slot, self._kind_rects[index], compact
             )
 
         self._blit_text(
@@ -1496,46 +1925,7 @@ class SetupScreen(Screen):
                 border_width=2,
             )
 
-        tip: pygame.Rect = m["tip_rect"]  # type: ignore[assignment]
-        ocean.draw_round_rect(
-            surface,
-            tip,
-            radius=10,
-            fill=theme.hint_fill,  # type: ignore[attr-defined]
-            border=theme.hint_border,  # type: ignore[attr-defined]
-            border_width=1,
-        )
-        tip_icon = pygame.Rect(0, 0, 28, 28)
-        tip_icon.center = (tip.x + 26, tip.centery)
-        ocean.draw_round_rect(
-            surface,
-            tip_icon,
-            radius=9,
-            fill=theme.active_fill,  # type: ignore[attr-defined]
-            border=theme.hint_border,  # type: ignore[attr-defined]
-            border_width=1,
-        )
-        plus_font = theme.black_font(18)  # type: ignore[attr-defined]
-        plus = plus_font.render("+", True, accent)
-        surface.blit(plus, plus.get_rect(center=tip_icon.center))
-        tip_font = theme.bold_font(12)  # type: ignore[attr-defined]
-        tip_body_font = theme.get_font(12)
-        text_x = tip_icon.right + 10
-        text_width = max(0, tip.right - text_x - 10)
-        self._blit_text(
-            surface,
-            tip_font,
-            "Quick tip",
-            text,
-            pygame.Rect(text_x, tip.y + 6, text_width, 16),
-        )
-        self._blit_text(
-            surface,
-            tip_body_font,
-            "Match a neighbor by color or shape.",
-            muted,
-            pygame.Rect(text_x, tip.y + 21, text_width, 16),
-        )
+        self._draw_themed_difficulty(surface, compact)
 
         group_titles = {
             "board": ("Board setup", "STARTING LAYOUT"),
@@ -1981,6 +2371,16 @@ class GameScreen(Screen):
         ) = None
         self.wind_index: int | None = None
         self.wind_source: tuple[int, int] | None = None
+        self._computer_timer = 0.0
+        self._computer_turn_player: object | None = None
+
+    @staticmethod
+    def _is_computer_player(player: object) -> bool:
+        kind = getattr(player, "kind", None)
+        return getattr(kind, "name", None) == "COMPUTER"
+
+    def _is_computer_turn(self, game: GameProtocol) -> bool:
+        return self._is_computer_player(game.current_player)
 
     def _winner(self) -> PlayerProtocol | None:
         game = self.game
@@ -2235,20 +2635,60 @@ class GameScreen(Screen):
                 self._clear_feedback()
         game = self.game
         if game is None or game.game_over or self._overlay_visible():
+            self._computer_timer = 0.0
+            self._computer_turn_player = None
             return
         clock = getattr(game, "clock", None)
-        if clock is None:
+        if clock is not None:
+            is_chess = isinstance(clock.remaining_seconds, (tuple, list))
+            timed_out_name = game.current_player.name
+            if game.update_clock():
+                self._cancel()
+                self._computer_timer = 0.0
+                self._computer_turn_player = None
+                if is_chess or game.game_over:
+                    return
+                self._set_feedback(
+                    f"{timed_out_name}'s turn timed out. Rack refilled."
+                )
+                return
+        if not self._is_computer_turn(game):
+            self._computer_timer = 0.0
+            self._computer_turn_player = None
             return
-        is_chess = isinstance(clock.remaining_seconds, (tuple, list))
-        timed_out_name = game.current_player.name
-        if not game.update_clock():
+        current = game.current_player
+        if current is not self._computer_turn_player:
+            self._computer_turn_player = current
+            self._computer_timer = 0.0
+        self._computer_timer += dt
+        if self._computer_timer < COMPUTER_ACTION_DELAY:
+            return
+        if game.game_over or not self._is_computer_turn(game):
+            self._computer_timer = 0.0
+            self._computer_turn_player = None
+            return
+        controller = getattr(game, "ai", None)
+        next_action = getattr(controller, "next_action", None)
+        if not callable(next_action):
+            self._computer_timer = 0.0
+            self._computer_turn_player = None
+            return
+        action = next_action()
+        if action is None:
+            self._computer_timer = 0.0
+            self._computer_turn_player = None
             return
         self._cancel()
-        if is_chess or game.game_over:
-            return
-        self._set_feedback(
-            f"{timed_out_name}'s turn timed out. Rack refilled."
-        )
+        action.apply(game)
+        if (
+            game.game_over
+            or not self._is_computer_turn(game)
+            or game.current_player is not current
+        ):
+            self._computer_timer = 0.0
+            self._computer_turn_player = None
+        else:
+            self._computer_timer -= COMPUTER_ACTION_DELAY
 
     def _set_feedback(self, text: str) -> None:
         self._feedback_text = text
@@ -2422,6 +2862,8 @@ class GameScreen(Screen):
                 and event.button == 1
             ):
                 self._handle_overlay_press(event.pos)
+            return
+        if self._is_computer_turn(game):
             return
         if event.type in (
             pygame.MOUSEMOTION,

@@ -2,11 +2,24 @@
 
 ## Setup
 
-Launching the game opens the setup screen. Choose 2, 3, or 4 players. Enter a
-non-empty name for each player, at most 40 characters, and make each name
-unique. Choose the starting player, board setup, timed mode, and match type.
-Press Start to begin. Chess clocks require exactly 2 players, and the setup
-screen shows an error otherwise.
+Launching the game opens the setup screen. Choose 2, 3, or 4 players. Each
+visible player slot has a Human or Computer toggle, and any mix is allowed,
+including all computer players. For a Human slot, enter a non-empty name, at
+most 40 characters, and make each name unique. A Computer slot shows an
+automatic name, numbered Computer 1, Computer 2, and so on in slot order among
+the computer slots. Toggling another slot to Computer renumbers them. The name
+field for a Computer slot is disabled and shows the automatic name; toggling
+the slot back to Human restores the human name typed before it became a
+computer slot. A typed human name that matches an automatic computer name fails
+the name uniqueness check on Start.
+
+One Difficulty control selects Easy, Normal, or Hard for all computer players
+in the game. The default is Normal, and the setting is harmless when every slot
+is Human. A computer player can be the starting player.
+
+Choose the starting player, board setup, timed mode, and match type. Press
+Start to begin. Chess clocks require exactly 2 players, and the setup screen
+shows an error otherwise.
 
 ## How to play
 
@@ -41,6 +54,14 @@ players share the fewest tiles. A chess clock that runs out loses the game for
 that player. When the 1-minute turn timer runs out, the turn ends and the rack
 refills.
 
+Computer players take full legal turns automatically, applying one action at a
+time about every 0.6 seconds. The status line shows the computer player's turn
+using its automatic name. While the current player is a computer, game mouse
+and keyboard input is locked and does nothing. There is no skip, fast-forward,
+pause, or takeover control. A computer player's turn still times out on the
+1-minute turn timer, and a chess clock running out on a computer turn loses the
+game for that computer player.
+
 In a match series, the game over overlay shows the wins so far, Next Game
 starts the next game, and a tied game is replayed with no score change. The
 series ends when a player reaches 1 win in a single game, 2 wins in a normal
@@ -51,10 +72,14 @@ match, or 3 wins in a championship match.
 ### Setup screen keyboard
 
 - Tab and Shift+Tab move focus between controls.
-- Arrow keys change the focused player count, starting player, or mode group.
+- Arrow keys change the focused player count, starting player, Human/Computer
+  toggle, difficulty, or mode group.
 - Enter and Space advance focus, or press Start when Start has focus.
 - Keys 2, 3, and 4 set the player count when the count control has focus.
+- Left and Right in a name field move focus to the previous or next control,
+  with Right moving to that slot's Human/Computer toggle.
 - Backspace edits the focused name field, and typed text goes to that field.
+  A Computer slot's disabled name field accepts no edits.
 
 ### Game screen mouse
 
@@ -77,6 +102,8 @@ match, or 3 wins in a championship match.
   Cancel to cancel it.
 - Right-click or Esc cancels the current selection, exchange mode, wind mode,
   or pending payment. Losing window focus also cancels.
+- Game mouse and keyboard input is ignored while a computer player is taking
+  its turn. There is no skip, pause, fast-forward, or takeover control.
 
 ### Game over overlay
 

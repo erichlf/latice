@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pygame
 import pytest
 
+from latice.ai import Difficulty, PlayerKind
 from latice.assets import AssetLoader
 from latice.board import SUN_SQUARES, Board
 from latice.clock import ChessClock, ChessPreset, TurnTimer
@@ -39,7 +40,9 @@ from latice.ui.screens import (
     Screen,
     SetupBoard,
     SetupConfig,
+    SetupDifficulty,
     SetupMatch,
+    SetupPlayerKind,
     SetupScreen,
     SetupSnapshot,
     SetupTimer,
@@ -1308,8 +1311,14 @@ def test_setup_text_input_enables_and_disables_keyboard_text_mode(monkeypatch):
 
     started.clear()
     press(screen, pygame.K_TAB)
-    assert screen.focused_control == "name_2"
+    assert screen.focused_control == "kind_1"
     assert started == []
+    assert stopped == [True]
+    started.clear()
+    stopped.clear()
+    press(screen, pygame.K_TAB)
+    assert screen.focused_control == "name_2"
+    assert started == [True]
     assert stopped == []
 
     click_center(screen, screen._count_button_rects[0])
@@ -1323,6 +1332,8 @@ def test_setup_text_input_enables_and_disables_keyboard_text_mode(monkeypatch):
     assert started == [True]
     assert stopped == []
 
+    press(screen, pygame.K_TAB)
+    press(screen, pygame.K_TAB)
     press(screen, pygame.K_TAB)
     press(screen, pygame.K_TAB)
     assert screen.focused_control == "board"
@@ -1562,9 +1573,15 @@ def test_setup_focus_navigation_and_advancement():
     assert screen.focused_control == "name_1"
 
     press(screen, pygame.K_TAB)
+    assert screen.focused_control == "kind_1"
+    press(screen, pygame.K_TAB)
     assert screen.focused_control == "name_2"
     press(screen, pygame.K_TAB)
+    assert screen.focused_control == "kind_2"
+    press(screen, pygame.K_TAB)
     assert screen.focused_control == "starting"
+    press(screen, pygame.K_TAB)
+    assert screen.focused_control == "difficulty"
     press(screen, pygame.K_TAB)
     assert screen.focused_control == "board"
     press(screen, pygame.K_TAB)
@@ -1589,9 +1606,15 @@ def test_setup_focus_navigation_and_advancement():
     press(screen, pygame.K_TAB, mod=pygame.KMOD_SHIFT)
     assert screen.focused_control == "board"
     press(screen, pygame.K_TAB, mod=pygame.KMOD_SHIFT)
+    assert screen.focused_control == "difficulty"
+    press(screen, pygame.K_TAB, mod=pygame.KMOD_SHIFT)
     assert screen.focused_control == "starting"
     press(screen, pygame.K_TAB, mod=pygame.KMOD_SHIFT)
+    assert screen.focused_control == "kind_2"
+    press(screen, pygame.K_TAB, mod=pygame.KMOD_SHIFT)
     assert screen.focused_control == "name_2"
+    press(screen, pygame.K_TAB, mod=pygame.KMOD_SHIFT)
+    assert screen.focused_control == "kind_1"
     press(screen, pygame.K_TAB, mod=pygame.KMOD_SHIFT)
     assert screen.focused_control == "name_1"
 
@@ -1599,12 +1622,14 @@ def test_setup_focus_navigation_and_advancement():
     assert screen.focused_control == "count"
     screen.focused_control = "name_1"
     press(screen, pygame.K_RIGHT)
-    assert screen.focused_control == "name_2"
+    assert screen.focused_control == "kind_1"
+    screen.focused_control = "name_2"
     press(screen, pygame.K_RIGHT)
-    assert screen.focused_control == "starting"
+    assert screen.focused_control == "kind_2"
     screen.focused_control = "name_2"
     press(screen, pygame.K_LEFT)
-    assert screen.focused_control == "name_1"
+    assert screen.focused_control == "kind_1"
+    screen.focused_control = "name_1"
     press(screen, pygame.K_LEFT)
     assert screen.focused_control == "count"
 
@@ -1615,9 +1640,15 @@ def test_setup_focus_navigation_and_advancement():
     press(screen, pygame.K_SPACE)
     assert screen.focused_control == "name_1"
     press(screen, pygame.K_RETURN)
+    assert screen.focused_control == "kind_1"
+    press(screen, pygame.K_RETURN)
     assert screen.focused_control == "name_2"
     press(screen, pygame.K_RETURN)
+    assert screen.focused_control == "kind_2"
+    press(screen, pygame.K_SPACE)
     assert screen.focused_control == "starting"
+    press(screen, pygame.K_RETURN)
+    assert screen.focused_control == "difficulty"
     press(screen, pygame.K_SPACE)
     assert screen.focused_control == "board"
     press(screen, pygame.K_RETURN)
@@ -1628,7 +1659,7 @@ def test_setup_focus_navigation_and_advancement():
     assert screen.focused_control == "start"
     screen.focused_control = "starting"
     press(screen, pygame.K_RETURN)
-    assert screen.focused_control == "board"
+    assert screen.focused_control == "difficulty"
 
 
 def test_setup_validation_reports_first_error_in_order():
@@ -7061,7 +7092,10 @@ def test_setup_four_player_form_fits_content_without_overlap(size):
     rects = [
         *screen._count_button_rects,
         *screen._name_rects,
+        *[rect for pair in screen._kind_rects for rect in pair],
         *screen._radio_rects,
+        screen._difficulty_heading_rect,
+        *screen._difficulty_rects,
         screen._board_heading_rect,
         *screen._board_rects,
         screen._timed_heading_rect,
@@ -8604,3 +8638,675 @@ def test_game_screen_accepts_clock_with_list_banks_and_optional_none_fields():
         layout,
         clock_lines=["Clock: 1:00", "Clock: 0:30"],
     )
+
+
+def test_setup_player_kind_and_difficulty_enums_and_config_defaults():
+    assert [member.name for member in SetupPlayerKind] == [
+        "HUMAN",
+        "COMPUTER",
+    ]
+    assert [member.name for member in SetupDifficulty] == [
+        "EASY",
+        "NORMAL",
+        "HARD",
+    ]
+    config = SetupConfig(
+        ("Alice", "Bob"),
+        0,
+        None,
+        SetupBoard.STANDARD,
+        SetupTimer.NONE,
+        SetupMatch.SINGLE,
+    )
+    assert config.kinds == (
+        SetupPlayerKind.HUMAN,
+        SetupPlayerKind.HUMAN,
+    )
+    assert config.difficulty is SetupDifficulty.NORMAL
+
+    explicit = SetupConfig(
+        ("Alice", "Bob"),
+        0,
+        None,
+        SetupBoard.STANDARD,
+        SetupTimer.NONE,
+        SetupMatch.SINGLE,
+        kinds=(SetupPlayerKind.COMPUTER, SetupPlayerKind.HUMAN),
+        difficulty=SetupDifficulty.HARD,
+    )
+    assert explicit.kinds == (
+        SetupPlayerKind.COMPUTER,
+        SetupPlayerKind.HUMAN,
+    )
+    assert explicit.difficulty is SetupDifficulty.HARD
+
+
+def test_setup_screen_defaults_and_reset_include_kinds_and_difficulty():
+    screen, _ = make_setup_screen()
+    assert [getattr(screen, f"kind_{slot}") for slot in range(1, 5)] == [
+        SetupPlayerKind.HUMAN
+    ] * 4
+    assert screen.difficulty is SetupDifficulty.NORMAL
+
+    click_center(screen, screen._kind_rects[1][1])
+    click_center(screen, screen._difficulty_rects[2])
+    screen.enter()
+
+    assert [getattr(screen, f"kind_{slot}") for slot in range(1, 5)] == [
+        SetupPlayerKind.HUMAN
+    ] * 4
+    assert screen.difficulty is SetupDifficulty.NORMAL
+    assert (
+        screen.name_1,
+        screen.name_2,
+        screen.name_3,
+        screen.name_4,
+    ) == ("Player 1", "Player 2", "Player 3", "Player 4")
+
+
+def test_setup_kind_toggle_click_renumbers_and_restores_human_names():
+    screen, _ = make_setup_screen()
+    screen.name_1 = "Alice"
+    screen.name_2 = "Bob"
+
+    click_center(screen, screen._kind_rects[1][1])
+
+    assert screen.focused_control == "kind_2"
+    assert screen.kind_2 is SetupPlayerKind.COMPUTER
+    assert screen.name_2 == "Computer 1"
+    assert screen.kind_1 is SetupPlayerKind.HUMAN
+    assert screen.name_1 == "Alice"
+
+    click_center(screen, screen._kind_rects[0][1])
+
+    assert screen.focused_control == "kind_1"
+    assert screen.kind_1 is SetupPlayerKind.COMPUTER
+    assert screen.kind_2 is SetupPlayerKind.COMPUTER
+    assert screen.name_1 == "Computer 1"
+    assert screen.name_2 == "Computer 2"
+
+    click_center(screen, screen._kind_rects[1][0])
+
+    assert screen.focused_control == "kind_2"
+    assert screen.kind_2 is SetupPlayerKind.HUMAN
+    assert screen.name_2 == "Bob"
+    assert screen.name_1 == "Computer 1"
+
+    click_center(screen, screen._kind_rects[0][0])
+
+    assert screen.kind_1 is SetupPlayerKind.HUMAN
+    assert screen.name_1 == "Alice"
+    assert screen.name_2 == "Bob"
+
+
+def test_setup_computer_name_field_is_disabled_and_click_does_nothing():
+    screen, _ = make_setup_screen()
+    click_center(screen, screen._kind_rects[1][1])
+    screen.focused_control = "kind_2"
+
+    click_center(screen, screen._name_rects[1])
+
+    assert screen.focused_control == "kind_2"
+    screen.focused_control = "name_2"
+    type_text(screen, "ignored")
+    assert screen.name_2 == "Computer 1"
+    press(screen, pygame.K_BACKSPACE)
+    assert screen.name_2 == "Computer 1"
+
+    screen.focused_control = "name_1"
+    click_center(screen, screen._name_rects[1])
+    assert screen.focused_control == "name_1"
+
+
+def test_setup_kind_and_difficulty_keyboard_controls_and_focus_advance():
+    screen, _ = make_setup_screen()
+    screen.focused_control = "name_1"
+    press(screen, pygame.K_RIGHT)
+    assert screen.focused_control == "kind_1"
+    press(screen, pygame.K_RIGHT)
+    assert screen.kind_1 is SetupPlayerKind.COMPUTER
+    assert screen.name_1 == "Computer 1"
+    press(screen, pygame.K_LEFT)
+    assert screen.kind_1 is SetupPlayerKind.HUMAN
+    assert screen.name_1 == "Player 1"
+    press(screen, pygame.K_UP)
+    assert screen.kind_1 is SetupPlayerKind.COMPUTER
+    press(screen, pygame.K_DOWN)
+    assert screen.kind_1 is SetupPlayerKind.HUMAN
+    press(screen, pygame.K_SPACE)
+    assert screen.focused_control == "name_2"
+
+    screen.focused_control = "name_1"
+    press(screen, pygame.K_RIGHT)
+    click_center(screen, screen._kind_rects[0][1])
+    assert screen.kind_1 is SetupPlayerKind.COMPUTER
+    assert screen.focused_control == "kind_1"
+    press(screen, pygame.K_RETURN)
+    assert screen.focused_control == "name_2"
+
+    screen.focused_control = "difficulty"
+    seen = []
+    for _ in range(4):
+        press(screen, pygame.K_RIGHT)
+        seen.append(screen.difficulty)
+    assert seen == [
+        SetupDifficulty.HARD,
+        SetupDifficulty.EASY,
+        SetupDifficulty.NORMAL,
+        SetupDifficulty.HARD,
+    ]
+    press(screen, pygame.K_UP)
+    assert screen.difficulty is SetupDifficulty.NORMAL
+    press(screen, pygame.K_DOWN)
+    assert screen.difficulty is SetupDifficulty.HARD
+    press(screen, pygame.K_LEFT)
+    assert screen.difficulty is SetupDifficulty.NORMAL
+    press(screen, pygame.K_SPACE)
+    assert screen.focused_control == "board"
+
+    screen.focused_control = "difficulty"
+    click_center(screen, screen._difficulty_rects[0])
+    assert screen.difficulty is SetupDifficulty.EASY
+    assert screen.focused_control == "difficulty"
+
+
+def test_setup_count_reduction_hides_and_renumbers_computers_and_reset_on_grow():
+    calls = []
+
+    def starter(config):
+        calls.append(config)
+        return object()
+
+    screen, _ = make_setup_screen(starter=starter)
+    click_center(screen, screen._count_button_rects[2])
+    click_center(screen, screen._kind_rects[1][1])
+    click_center(screen, screen._kind_rects[3][1])
+    assert screen.name_2 == "Computer 1"
+    assert screen.name_4 == "Computer 2"
+
+    click_center(screen, screen._count_button_rects[1])
+    assert screen.name_2 == "Computer 1"
+
+    click_center(screen, screen._count_button_rects[2])
+    assert screen.kind_4 is SetupPlayerKind.HUMAN
+    assert screen.name_4 == "Player 4"
+    assert screen.name_2 == "Computer 1"
+    assert screen.kind_2 is SetupPlayerKind.COMPUTER
+
+    screen.focused_control = "start"
+    press(screen, pygame.K_RETURN)
+    assert calls[-1].kinds == (
+        SetupPlayerKind.HUMAN,
+        SetupPlayerKind.COMPUTER,
+        SetupPlayerKind.HUMAN,
+        SetupPlayerKind.HUMAN,
+    )
+    assert calls[-1].names == (
+        "Player 1",
+        "Computer 1",
+        "Player 3",
+        "Player 4",
+    )
+
+
+def test_setup_typed_human_duplicate_of_computer_name_fails_validation():
+    calls = []
+
+    def starter(config):
+        calls.append(config)
+        return object()
+
+    screen, switches = make_setup_screen(starter=starter)
+    click_center(screen, screen._kind_rects[0][1])
+    assert screen.name_1 == "Computer 1"
+    screen.name_2 = "Computer 1"
+    screen.focused_control = "start"
+    press(screen, pygame.K_RETURN)
+
+    assert screen.error_message == "Player 2 name duplicates Player 1."
+    assert calls == []
+    assert switches == []
+
+
+def test_setup_start_passes_kinds_and_difficulty_in_config():
+    calls = []
+
+    def starter(config):
+        calls.append(config)
+        return object()
+
+    screen, _ = make_setup_screen(starter=starter)
+    click_center(screen, screen._kind_rects[1][1])
+    click_center(screen, screen._difficulty_rects[2])
+    screen.focused_control = "start"
+    press(screen, pygame.K_RETURN)
+
+    assert calls == [
+        default_config(
+            names=("Player 1", "Computer 1"),
+            kinds=(SetupPlayerKind.HUMAN, SetupPlayerKind.COMPUTER),
+            difficulty=SetupDifficulty.HARD,
+        )
+    ]
+
+
+def test_default_starter_propagates_kinds_and_difficulty_to_game_and_series():
+    from latice.ai import Difficulty as EngineDifficulty
+    from latice.ai import PlayerKind as EnginePlayerKind
+
+    game = app_module.default_starter(
+        default_config(
+            kinds=(SetupPlayerKind.COMPUTER, SetupPlayerKind.HUMAN),
+            difficulty=SetupDifficulty.EASY,
+        )
+    )
+    assert [player.kind for player in game.players] == [
+        EnginePlayerKind.COMPUTER,
+        EnginePlayerKind.HUMAN,
+    ]
+    assert game.difficulty is EngineDifficulty.EASY
+
+    series = app_module.default_starter(
+        default_config(
+            names=("Computer 1", "Alice"),
+            match=SetupMatch.NORMAL,
+            kinds=(SetupPlayerKind.COMPUTER, SetupPlayerKind.HUMAN),
+            difficulty=SetupDifficulty.HARD,
+        )
+    )
+    assert isinstance(series, MatchSeries)
+    first = series.current_game
+    assert [player.kind for player in first.players] == [
+        EnginePlayerKind.COMPUTER,
+        EnginePlayerKind.HUMAN,
+    ]
+    assert first.difficulty is EngineDifficulty.HARD
+    for player in first.players:
+        player.pool.clear()
+        player.rack.clear()
+    first._outcome = Outcome(first.players[1], EndReason.FORCED_PASS)
+    series.advance()
+    second = series.current_game
+    assert [player.kind for player in second.players] == [
+        EnginePlayerKind.COMPUTER,
+        EnginePlayerKind.HUMAN,
+    ]
+    assert second.difficulty is EngineDifficulty.HARD
+
+
+def test_setup_plain_layout_places_toggles_and_difficulty_without_overlap():
+    for size in ((800, 600), (1200, 800), (1600, 1000)):
+        screen, _ = make_setup_screen()
+        screen.player_count = 4
+        _surface, layout = draw_screen(screen, size)
+
+        assert len(screen._kind_rects) == 4
+        for slot, (name_rect, pair) in enumerate(
+            zip(screen._name_rects, screen._kind_rects), start=1
+        ):
+            human_rect, computer_rect = pair
+            assert human_rect.y == name_rect.y
+            assert human_rect.height == name_rect.height
+            assert computer_rect.y == name_rect.y
+            assert computer_rect.height == name_rect.height
+            assert human_rect.left > name_rect.right
+            assert human_rect.right < computer_rect.left
+        assert len(screen._difficulty_rects) == 3
+        assert screen._difficulty_heading_rect.bottom <= (
+            screen._difficulty_rects[0].top
+        )
+        assert screen._difficulty_heading_rect.left > screen._radio_rects[0].right
+        assert screen._difficulty_rects[0].left > screen._radio_rects[0].right
+
+        rects = [
+            *screen._count_button_rects,
+            *screen._name_rects,
+            *[rect for pair in screen._kind_rects for rect in pair],
+            *screen._radio_rects,
+            screen._difficulty_heading_rect,
+            *screen._difficulty_rects,
+            screen._board_heading_rect,
+            *screen._board_rects,
+            screen._timed_heading_rect,
+            *screen._timed_rects,
+            screen._match_heading_rect,
+            *screen._match_rects,
+            screen._hint_rect,
+            screen._error_rect,
+            screen._start_rect,
+        ]
+        for rect in rects:
+            assert rect.width > 0
+            assert rect.height > 0
+            assert layout.content_rect.contains(rect), (size, rect)
+        for index, left in enumerate(rects):
+            for right in rects[index + 1 :]:
+                assert not left.colliderect(right), (size, left, right)
+
+
+@pytest.mark.parametrize(
+    ("size", "player_count"),
+    [((800, 600), 2), ((1200, 800), 2), ((1200, 800), 4)],
+)
+def test_abyssal_setup_layout_places_toggle_rows_and_difficulty_in_tip(
+    size, player_count
+):
+    pygame.font.init()
+    layout = compute_layout(size)
+    screen = SetupScreen(AbyssalTheme(), object(), lambda _id: None)
+    screen.player_count = player_count
+
+    screen._set_rects(layout)
+
+    metrics = screen._themed_metrics
+    tip = metrics["tip_rect"]
+    assert len(screen._kind_rects) == player_count
+    for name_rect, pair in zip(
+        screen._name_rects, screen._kind_rects
+    ):
+        human_rect, computer_rect = pair
+        assert human_rect.y == name_rect.y
+        assert human_rect.height == name_rect.height
+        assert name_rect.right < human_rect.left
+        assert human_rect.right < computer_rect.left
+        assert computer_rect.right <= metrics["lx"] + metrics["left_width"]
+    assert screen._difficulty_heading_rect.top >= tip.top
+    assert screen._difficulty_heading_rect.bottom <= (
+        screen._difficulty_rects[0].top
+    )
+    assert screen._difficulty_rects[-1].bottom <= tip.bottom
+    for rect in screen._difficulty_rects:
+        assert tip.contains(rect)
+    rects = [
+        *screen._name_rects,
+        *[rect for pair in screen._kind_rects for rect in pair],
+        *screen._radio_rects,
+        screen._difficulty_heading_rect,
+        *screen._difficulty_rects,
+        screen._board_heading_rect,
+        *screen._board_rects,
+        screen._timed_heading_rect,
+        *screen._timed_rects,
+        screen._match_heading_rect,
+        *screen._match_rects,
+        screen._hint_rect,
+        screen._error_rect,
+        screen._start_rect,
+    ]
+    for rect in rects:
+        assert rect.width > 0
+        assert rect.height > 0
+        assert metrics["card"].contains(rect), (size, rect)
+    for index, left in enumerate(rects):
+        for right in rects[index + 1 :]:
+            assert not left.colliderect(right), (size, left, right)
+
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    surface2 = pygame.Surface(layout.window_size)
+    click_center(screen, screen._kind_rects[0][1])
+    click_center(screen, screen._difficulty_rects[0])
+    screen.draw(surface2, layout)
+    assert pygame.image.tobytes(surface, "RGB") != pygame.image.tobytes(
+        surface2, "RGB"
+    )
+
+
+def make_computer_game(
+    *,
+    first_rack=None,
+    first_pool=None,
+    second_kind=PlayerKind.HUMAN,
+):
+    first = make_player(
+        "Computer 1",
+        rack=[feather_tile()] if first_rack is None else first_rack,
+        pool=[] if first_pool is None else first_pool,
+    )
+    first.kind = PlayerKind.COMPUTER
+    second = make_player(
+        "Computer 2" if second_kind is PlayerKind.COMPUTER else "Bob",
+        rack=[feather_tile()],
+    )
+    second.kind = second_kind
+    return Game(Board(), [first, second], 0)
+
+
+def test_game_screen_computer_turn_applies_one_action_per_interval():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    refill = Tile(Color.RED, Shape.FLOWER)
+    game = make_computer_game(first_rack=[tile], first_pool=[refill])
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(game)
+
+    assert screen._computer_timer == 0.0
+    screen.update(0.3)
+    assert game.board.tile_at((4, 4)) is None
+    assert game.current_player is game.players[0]
+    assert screen._computer_timer == pytest.approx(0.3)
+
+    screen.update(0.3)
+    assert game.board.tile_at((4, 4)) == tile
+    assert game.current_player is game.players[0]
+    assert game.players[0].rack == []
+    assert game.players[0].pool == [refill]
+    assert screen._computer_timer == pytest.approx(0.0)
+
+    screen.update(0.59)
+    assert game.current_player is game.players[0]
+    assert screen._computer_timer == pytest.approx(0.59)
+
+    screen.update(0.01)
+    assert game.current_player is game.players[1]
+    assert game.players[0].rack == [refill]
+    assert screen._computer_timer == 0.0
+
+    screen.update(5.0)
+    assert game.current_player is game.players[1]
+    assert game.players[1].rack == [feather_tile()]
+    assert screen._computer_timer == 0.0
+
+
+def test_game_screen_computer_turn_applies_at_most_one_action_large_dt():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    refill = Tile(Color.RED, Shape.FLOWER)
+    game = make_computer_game(first_rack=[tile], first_pool=[refill])
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(game)
+
+    screen.update(5.0)
+
+    assert game.board.tile_at((4, 4)) == tile
+    assert game.current_player is game.players[0]
+    assert screen._computer_timer == pytest.approx(4.4)
+
+    screen.update(0.0)
+
+    assert game.current_player is game.players[1]
+    assert screen._computer_timer == 0.0
+
+
+def test_game_screen_ignores_game_input_during_computer_turn():
+    tile = Tile(Color.YELLOW, Shape.FEATHER)
+    game = make_computer_game(first_rack=[tile])
+    screen, theme, _assets, switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    set_all_pending_input_state(screen)
+    slot = rack_slots(layout, theme.gap)[0]
+    cell = cell_rect(layout, 4, 4)
+
+    screen.handle_event(keydown(pygame.K_ESCAPE))
+    screen.handle_event(keydown(pygame.K_a))
+    screen.handle_event(keydown(pygame.K_RETURN))
+    motion(screen, slot.center)
+    click(screen, slot.center)
+    release(screen, slot.center)
+    click(screen, cell.center)
+    click(screen, cell.center, button=3)
+
+    assert game.board.tile_at((4, 4)) is None
+    assert screen.selected_index == 0
+    assert screen.dragging is True
+    assert screen._pressed_was_selected is True
+    assert screen.pending_action == PendingPlacement(0, (4, 5))
+    assert screen.wind_index == 0
+    assert screen.wind_source == (4, 4)
+    assert screen.exchange_mode is True
+    assert screen.exchange_selection == {0}
+    assert switches == []
+
+
+def test_game_screen_all_computer_game_reaches_overlay_through_updates():
+    game = make_computer_game(
+        first_rack=[feather_tile()],
+        second_kind=PlayerKind.COMPUTER,
+    )
+    screen, _theme, _assets, switches = make_render_screen()
+    screen.enter(game)
+
+    assert screen._overlay_visible() is False
+    screen.update(0.59)
+    assert screen._overlay_visible() is False
+    screen.update(0.01)
+
+    assert game.game_over is True
+    assert game.outcome == Outcome(game.players[0], EndReason.IMMEDIATE_WIN)
+    assert screen._overlay_visible() is True
+    assert screen._computer_timer == 0.0
+    assert screen._overlay_heading() == "Computer 1 wins"
+    _surface, layout = draw_screen(screen)
+
+    new_button, return_button = screen._overlay_buttons(layout)
+    assert new_button.enabled is False
+    click_center(screen, return_button.rect)
+    assert switches == [(ScreenId.SETUP, None)]
+
+
+def test_game_screen_computer_status_uses_display_name():
+    game = make_computer_game()
+    screen, theme, _assets, _switches = make_render_screen()
+    screen.enter(game)
+    layout = compute_layout((1200, 800))
+    surface = pygame.Surface(layout.window_size)
+
+    assert screen._status_text() == "Computer 1's turn"
+    screen.draw(surface, layout)
+    assert_status_text(surface, theme, layout, "Computer 1's turn")
+
+
+def test_game_screen_turn_timeout_ends_computer_turn_and_resets_timer():
+    players = [
+        make_player("Computer 1", rack=[feather_tile()]),
+        make_player("Bob", rack=[feather_tile()]),
+    ]
+    players[0].kind = PlayerKind.COMPUTER
+    source = FakeTimeSource()
+    game = Game(Board(), players, 0, clock=TurnTimer(), time_source=source)
+    calls = spy_update_clock(game)
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(game)
+    set_all_pending_input_state(screen)
+
+    screen.update(0.5)
+    assert screen._computer_timer == pytest.approx(0.5)
+    assert game.board.tile_at((4, 4)) is None
+
+    source.advance(60)
+    screen.update(0)
+
+    assert calls == [False, True]
+    assert game.outcome is None
+    assert game.current_player is game.players[1]
+    assert game.board.tile_at((4, 4)) is None
+    assert screen._feedback_text == "Computer 1's turn timed out. Rack refilled."
+    assert screen._computer_timer == 0.0
+    assert_input_state_cleared(screen)
+
+    screen.update(5.0)
+    assert game.current_player is game.players[1]
+    assert game.board.tile_at((4, 4)) is None
+    assert screen._computer_timer == 0.0
+
+
+def test_game_screen_chess_timeout_during_computer_turn_sets_timeout_outcome():
+    alice = make_player("Computer 1", rack=[feather_tile()])
+    alice.kind = PlayerKind.COMPUTER
+    bob = make_player("Bob", rack=[feather_tile()])
+    source = FakeTimeSource()
+    clock = ChessClock(ChessPreset.BULLET)
+    game = Game(Board(), [alice, bob], 0, clock=clock, time_source=source)
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(game)
+
+    screen.update(0.5)
+    assert screen._computer_timer == pytest.approx(0.5)
+    source.advance(90)
+    screen.update(0)
+
+    assert game.outcome == Outcome(bob, EndReason.TIMEOUT)
+    assert screen._overlay_visible() is True
+    assert screen._overlay_heading() == "Bob wins"
+    assert screen._overlay_reason() == "Computer 1's time ran out."
+    assert screen._computer_timer == 0.0
+    assert game.board.tile_at((4, 4)) is None
+
+
+def test_game_screen_computer_timer_resets_on_enter_and_new_game():
+    finished = make_finished_game(
+        [make_player("Alice", rack=[feather_tile()]), make_player("Bob")],
+        None,
+        EndReason.FORCED_PASS,
+    )
+    new_game = make_computer_game(first_rack=[feather_tile()])
+    config = default_config(names=("Computer 1", "Bob"))
+    snapshot = SetupSnapshot(("Computer 1", "Bob"), 0, config)
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(GameStartPayload(finished, lambda _config: new_game, snapshot, None))
+    assert screen._computer_timer == 0.0
+
+    screen._computer_timer = 0.5
+    layout = compute_layout((1200, 800))
+    new_button = screen._overlay_buttons(layout)[0]
+    click_center(screen, new_button.rect)
+
+    assert screen.game is new_game
+    assert screen._computer_timer == 0.0
+
+
+def test_game_screen_new_game_preserves_kinds_and_difficulty():
+    old_game = make_finished_game(
+        [make_player("Computer 1", rack=[feather_tile()]), make_player("Bob")],
+        None,
+        EndReason.FORCED_PASS,
+    )
+    config = default_config(
+        names=("Computer 1", "Bob"),
+        seed=7,
+        kinds=(SetupPlayerKind.COMPUTER, SetupPlayerKind.HUMAN),
+        difficulty=SetupDifficulty.HARD,
+    )
+    snapshot = SetupSnapshot(("Computer 1", "Bob"), 0, config)
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(
+        GameStartPayload(
+            old_game, app_module.default_starter, snapshot, None
+        )
+    )
+    layout = compute_layout((1200, 800))
+    new_button = screen._overlay_buttons(layout)[0]
+
+    click_center(screen, new_button.rect)
+
+    new_game = screen.game
+    assert isinstance(new_game, Game)
+    assert [player.kind for player in new_game.players] == [
+        PlayerKind.COMPUTER,
+        PlayerKind.HUMAN,
+    ]
+    assert new_game.difficulty is Difficulty.HARD
+    assert new_game.current_player is new_game.players[0]
+    assert screen._overlay_visible() is False
+    assert screen._computer_timer == 0.0
+
+    screen.update(0.6)
+    assert new_game.board.tile_at((4, 4)) is not None

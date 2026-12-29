@@ -486,3 +486,55 @@ def test_create_game_allows_turn_timer_for_two_to_four_players(player_count):
     names = [f"Player {i}" for i in range(player_count)]
     game = create_game(names, 0, seed=1, timed=TimedMode.TURN_TIMER)
     assert isinstance(game.clock, TurnTimer)
+
+
+def test_create_game_defaults_to_all_human_normal_difficulty():
+    from latice.ai import Difficulty, PlayerKind
+
+    game = create_game(["Alice", "Bob"], 0, seed=1)
+
+    assert [player.kind for player in game.players] == [
+        PlayerKind.HUMAN,
+        PlayerKind.HUMAN,
+    ]
+    assert game.difficulty is Difficulty.NORMAL
+
+
+def test_create_game_sets_kinds_and_difficulty():
+    from latice.ai import Difficulty, PlayerKind
+
+    game = create_game(
+        ["Alice", "Bob", "Cara"],
+        1,
+        seed=2,
+        kinds=[PlayerKind.COMPUTER, PlayerKind.HUMAN, PlayerKind.COMPUTER],
+        difficulty=Difficulty.HARD,
+    )
+
+    assert [player.kind for player in game.players] == [
+        PlayerKind.COMPUTER,
+        PlayerKind.HUMAN,
+        PlayerKind.COMPUTER,
+    ]
+    assert game.difficulty is Difficulty.HARD
+    assert game.current_player.name == "Bob"
+
+
+@pytest.mark.parametrize(
+    "kinds",
+    [
+        [],
+        ["COMPUTER"],
+        ["COMPUTER", "HUMAN", "HUMAN"],
+        [None, None],
+    ],
+)
+def test_create_game_rejects_bad_kinds(kinds):
+    with pytest.raises((TypeError, ValueError)):
+        create_game(["Alice", "Bob"], 0, seed=1, kinds=kinds)
+
+
+@pytest.mark.parametrize("difficulty", ["NORMAL", None, 0])
+def test_create_game_rejects_bad_difficulty(difficulty):
+    with pytest.raises(TypeError):
+        create_game(["Alice", "Bob"], 0, seed=1, difficulty=difficulty)
