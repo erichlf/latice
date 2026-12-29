@@ -10,8 +10,8 @@ from latice.ai import (
     ComputerPlayer,
     Difficulty,
     PlayerKind,
-    _RngState,
     _rng_supports_snapshot,
+    _RngState,
 )
 from latice.board import BOARD_SIZE, Board
 from latice.clock import (
