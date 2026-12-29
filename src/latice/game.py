@@ -293,7 +293,6 @@ class Game:
         player.rack[:] = new_rack
         player.pool[:] = new_pool
         self._turn_placements += 1
-        self._turn_had_progress = True
 
     def buy_back_wind(self) -> None:
         if self._outcome is not None:
@@ -470,8 +469,9 @@ class Game:
         player = self.current_player
         while len(player.rack) < 5 and player.pool:
             player.rack.append(player.pool.pop())
-        # Computer players decline legal wind shifts that do not enable a
-        # placement, so a full round of passes would repeat forever.
+        # Exchanges and passes do not count as progress; computer players
+        # decline wind shifts that do not enable a placement, so a full round
+        # without a placement, wind play, or wind purchase would repeat forever.
         stalled = (
             self._no_progress_turns >= len(self._players)
             and any(

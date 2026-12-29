@@ -9180,35 +9180,72 @@ def test_game_screen_all_computer_game_reaches_overlay_through_updates():
     assert switches == [(ScreenId.SETUP, None)]
 
 
+def _drive_all_computer_game_through_updates(
+    screen, setup, difficulty, player_count, seed
+):
+    game = create_game(
+        [f"Computer {index + 1}" for index in range(player_count)],
+        0,
+        seed=seed,
+        setup=setup,
+        kinds=[PlayerKind.COMPUTER] * player_count,
+        difficulty=difficulty,
+    )
+    screen.enter(game)
+
+    for _ in range(3000):
+        screen.update(0.6)
+        if game.game_over:
+            break
+
+    assert game.game_over, (setup, difficulty, player_count, seed)
+    assert screen._overlay_visible()
+
+
 @pytest.mark.parametrize(
-    ("setup", "difficulty", "seeds"),
+    ("setup", "difficulty", "player_count", "seeds"),
     [
-        pytest.param(SetupKind.STANDARD, Difficulty.NORMAL, (1, 4, 5), id="normal"),
-        pytest.param(SetupKind.SPIKE, Difficulty.HARD, (3, 0, 1), id="hard"),
+        pytest.param(
+            SetupKind.STANDARD, Difficulty.NORMAL, 2, (0, 1), id="standard-normal-2"
+        ),
+        pytest.param(
+            SetupKind.STANDARD, Difficulty.NORMAL, 3, (0, 1), id="standard-normal-3"
+        ),
+        pytest.param(
+            SetupKind.STANDARD, Difficulty.NORMAL, 4, (1, 4, 5), id="standard-normal-4"
+        ),
+        pytest.param(
+            SetupKind.SPIKE, Difficulty.HARD, 4, (3, 0, 1), id="spike-hard-4"
+        ),
     ],
 )
 def test_game_screen_all_computer_games_terminate_through_updates(
-    setup, difficulty, seeds
+    setup, difficulty, player_count, seeds
 ):
     screen, _theme, _assets, _switches = make_render_screen()
     for seed in seeds:
-        game = create_game(
-            [f"Computer {index + 1}" for index in range(4)],
-            0,
-            seed=seed,
-            setup=setup,
-            kinds=[PlayerKind.COMPUTER] * 4,
-            difficulty=difficulty,
+        _drive_all_computer_game_through_updates(
+            screen, setup, difficulty, player_count, seed
         )
-        screen.enter(game)
 
-        for _ in range(500):
-            screen.update(0.6)
-            if game.game_over:
-                break
 
-        assert game.game_over, (setup, difficulty, seed)
-        assert screen._overlay_visible()
+@pytest.mark.parametrize("setup", list(SetupKind))
+@pytest.mark.parametrize("player_count", [2, 3, 4])
+def test_game_screen_all_easy_computer_games_terminate_through_updates(
+    setup, player_count
+):
+    screen, _theme, _assets, _switches = make_render_screen()
+    for seed in (0, 1):
+        _drive_all_computer_game_through_updates(
+            screen, setup, Difficulty.EASY, player_count, seed
+        )
+
+
+def test_game_screen_kiddie_easy_two_computers_terminate_through_updates():
+    screen, _theme, _assets, _switches = make_render_screen()
+    _drive_all_computer_game_through_updates(
+        screen, SetupKind.KIDDIE, Difficulty.EASY, 2, 5
+    )
 
 
 def test_game_screen_computer_status_uses_display_name():
