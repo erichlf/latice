@@ -2353,25 +2353,31 @@ def panel_row_rects(layout, theme):
     ]
 
 
+def panel_row_col_rects(layout, theme, row_index):
+    row = panel_row_rects(layout, theme)[row_index]
+    left_width = (row.width - theme.gap) // 2
+    right_width = row.width - left_width - theme.gap
+    left = pygame.Rect(row.x, row.y, left_width, BUTTON_HEIGHT)
+    right = pygame.Rect(
+        row.x + left_width + theme.gap,
+        row.y,
+        right_width,
+        BUTTON_HEIGHT,
+    )
+    return left, right
+
+
 def panel_button_rects(layout, theme):
     rows = panel_row_rects(layout, theme)
-    left_width = (rows[0].width - theme.gap) // 2
-    right_width = rows[0].width - left_width - theme.gap
-    row0_left = pygame.Rect(rows[0].x, rows[0].y, left_width, BUTTON_HEIGHT)
-    row0_right = pygame.Rect(
-        rows[0].x + left_width + theme.gap,
-        rows[0].y,
-        right_width,
-        BUTTON_HEIGHT,
-    )
-    row1_left = pygame.Rect(rows[1].x, rows[1].y, left_width, BUTTON_HEIGHT)
-    row1_right = pygame.Rect(
-        rows[1].x + left_width + theme.gap,
-        rows[1].y,
-        right_width,
-        BUTTON_HEIGHT,
-    )
-    return [row0_left, row0_right, row1_left, rows[2], row1_right]
+    end_turn, undo = panel_row_col_rects(layout, theme, 0)
+    buy_wind, resign = panel_row_col_rects(layout, theme, 2)
+    return [end_turn, undo, rows[1], buy_wind, resign]
+
+
+def pending_payment_rects(layout, theme):
+    rows = panel_row_rects(layout, theme)
+    cancel, _blank = panel_row_col_rects(layout, theme, 2)
+    return [rows[0], rows[1], cancel]
 
 
 def selected_panel_size(
@@ -2489,11 +2495,12 @@ def expected_button_surface(label_text, theme, size, enabled=True):
 def assert_panel_buttons_drawn(
     surface, theme, layout, controls, *, dimmed=False
 ):
-    rects = (
-        panel_button_rects(layout, theme)
-        if len(controls) == 5
-        else panel_row_rects(layout, theme)
-    )
+    if len(controls) == 5:
+        rects = panel_button_rects(layout, theme)
+    elif len(controls) == 3:
+        rects = pending_payment_rects(layout, theme)
+    else:
+        rects = panel_row_rects(layout, theme)
     for (label_text, enabled), button in zip(controls, rects):
         expected = expected_button_surface(
             label_text, theme, button.size, enabled=enabled
@@ -2872,10 +2879,10 @@ def test_game_screen_three_and_four_player_panels_fit_800x600(
         panel.bottom - BUTTON_STACK_HEIGHT
     )
     by_action = {control.action: control.rect for control in controls}
-    exchange = by_action[PanelAction.EXCHANGE]
+    buy_wind = by_action[PanelAction.BUY_WIND]
     resign = by_action[PanelAction.RESIGN]
-    assert resign.y == exchange.y
-    assert resign.left >= exchange.right
+    assert resign.y == buy_wind.y
+    assert resign.left >= buy_wind.right
 
     header_extra = 54 if theme.decorated else 0
     font_size = selected_panel_size(
@@ -5330,14 +5337,13 @@ def test_game_screen_payment_cancel_clears_placement_selection(cancel_method):
     screen, theme, _assets, _switches = make_render_screen()
     _surface, layout = enter_and_draw(screen, game)
     slot = rack_slots(layout, theme.gap)[0]
-    rows = panel_row_rects(layout, theme)
     click_slot(screen, slot)
     click(screen, cell_rect(layout, 4, 5).center)
     assert screen.pending_action == PendingPlacement(0, (4, 5))
     before = snapshot_game(game)
 
     if cancel_method == "button":
-        click_center(screen, rows[2])
+        click_center(screen, pending_payment_rects(layout, theme)[2])
     elif cancel_method == "escape":
         screen.handle_event(keydown(pygame.K_ESCAPE))
     else:
@@ -5368,7 +5374,7 @@ def test_game_screen_payment_cancel_clears_exchange_selection(cancel_method):
     before = snapshot_game(game)
 
     if cancel_method == "button":
-        click_center(screen, rows[2])
+        click_center(screen, pending_payment_rects(layout, theme)[2])
     elif cancel_method == "escape":
         screen.handle_event(keydown(pygame.K_ESCAPE))
     else:
@@ -5418,7 +5424,7 @@ def test_game_screen_unaffordable_pending_payment_disables_choices():
     assert screen.dragging is False
     assert snapshot_game(game) == before
 
-    click_center(screen, rows[2])
+    click_center(screen, pending_payment_rects(layout, theme)[2])
     assert screen.pending_action is None
     assert screen.selected_index is None
     assert screen.exchange_mode is False
@@ -5444,7 +5450,7 @@ def test_game_screen_payment_buttons_show_full_labels_at_minimum_size():
         ("Cancel", True),
     ]
     for (label_text, _enabled), button in zip(
-        labels, panel_row_rects(layout, theme)
+        labels, pending_payment_rects(layout, theme)
     ):
         assert any(
             theme.get_font(size).size(label_text)[0] <= button.width - 8
@@ -5620,7 +5626,7 @@ def test_game_screen_rejected_payment_keeps_pending_state_and_feedback():
         ],
     )
 
-    click_center(screen, rows[2])
+    click_center(screen, pending_payment_rects(layout, theme)[2])
     assert screen.pending_action is None
     assert screen.selected_index is None
     assert screen.exchange_mode is False
@@ -6213,7 +6219,11 @@ def test_game_screen_wind_cancel_paths_at_each_stage(
     assert screen.wind_index == 0
 
     if cancel_method == "button":
-        cancel_button = rows[2] if stage == "payment-pending" else rows[0]
+        cancel_button = (
+            pending_payment_rects(layout, theme)[2]
+            if stage == "payment-pending"
+            else rows[0]
+        )
         click_center(screen, cancel_button)
     elif cancel_method == "escape":
         screen.handle_event(keydown(pygame.K_ESCAPE))

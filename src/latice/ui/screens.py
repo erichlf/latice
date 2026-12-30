@@ -3238,9 +3238,9 @@ class GameScreen(Screen):
         return [
             pygame.Rect(left_x, rows[0].y, left_width, BUTTON_HEIGHT),
             pygame.Rect(split_x, rows[0].y, right_width, BUTTON_HEIGHT),
-            pygame.Rect(left_x, rows[1].y, left_width, BUTTON_HEIGHT),
-            rows[2],
-            pygame.Rect(split_x, rows[1].y, right_width, BUTTON_HEIGHT),
+            rows[1],
+            pygame.Rect(left_x, rows[2].y, left_width, BUTTON_HEIGHT),
+            pygame.Rect(split_x, rows[2].y, right_width, BUTTON_HEIGHT),
         ]
 
     def _panel_controls(self, layout: Layout) -> list[PanelControl]:
@@ -3281,7 +3281,7 @@ class GameScreen(Screen):
                     player.halfstones >= 2,
                     PanelAction.PAY_HALFSTONES,
                 ),
-                PanelControl(rows[2], "Cancel", True, PanelAction.CANCEL),
+                PanelControl(rects[3], "Cancel", True, PanelAction.CANCEL),
             ]
         if self.wind_index is not None:
             return [
