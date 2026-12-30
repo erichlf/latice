@@ -10056,13 +10056,17 @@ def make_resign_multiplayer_game(player_count):
         (2, "Alice will lose the game."),
         (
             3,
-            "Alice will be out and play continues only if legal moves remain; "
-            "otherwise the game ends at once.",
+            (
+                "Alice will be out and play continues only if legal moves remain; "
+                "otherwise the game ends at once."
+            ),
         ),
         (
             4,
-            "Alice will be out and play continues only if legal moves remain; "
-            "otherwise the game ends at once.",
+            (
+                "Alice will be out and play continues only if legal moves remain; "
+                "otherwise the game ends at once."
+            ),
         ),
     ],
 )
@@ -10114,7 +10118,15 @@ def test_game_screen_resign_dialog_keeps_consequence_visible_for_long_name(
         drawn = []
         original_blit_text = screen._blit_text
 
-        def spy_blit_text(surface, font, text, color, rect):
+        def spy_blit_text(
+            surface,
+            font,
+            text,
+            color,
+            rect,
+            drawn=drawn,
+            original_blit_text=original_blit_text,
+        ):
             drawn.append(screen._fit_text(font, text, rect.width - 4))
             original_blit_text(surface, font, text, color, rect)
 
