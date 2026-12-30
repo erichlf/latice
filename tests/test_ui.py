@@ -107,6 +107,9 @@ class GameStub:
     def undo(self):
         return False
 
+    def resign(self):
+        return None
+
 
 @pytest.mark.parametrize(
     ("size", "board_rect", "rack_rect"),
@@ -1092,6 +1095,8 @@ def make_invalid_payload(case):
         stub.can_buy_back_wind = None
     elif case in ("missing-undo", "non-callable-undo"):
         stub.undo = None
+    elif case in ("missing-resign", "non-callable-resign"):
+        stub.resign = None
     elif case == "missing-can-undo":
         del stub.can_undo
     elif case == "can-undo-not-bool":
@@ -1143,6 +1148,8 @@ def make_invalid_payload(case):
         "missing-can-buy-back-wind",
         "missing-undo",
         "non-callable-undo",
+        "missing-resign",
+        "non-callable-resign",
         "missing-can-undo",
         "can-undo-not-bool",
         "missing-wind-buyback-cost",
@@ -2017,11 +2024,11 @@ def test_ui_modules_do_not_import_rules_modules():
     assert "RUNTIME_IMPORT_OK" in result.stdout
 
 
-def make_render_screen():
+def make_render_screen(theme_cls=Theme):
     pygame.init()
     pygame.display.set_mode((1, 1))
     pygame.font.init()
-    theme = Theme()
+    theme = theme_cls()
     assets = AssetLoader()
     switches = []
     screen = GameScreen(
@@ -2324,6 +2331,7 @@ STATUS_LINE_COUNT = 2
 BUTTON_HEIGHT = 40
 BUTTON_ROWS = 3
 BUTTON_STACK_HEIGHT = BUTTON_ROWS * BUTTON_HEIGHT + (BUTTON_ROWS - 1) * GAP
+PLAYER_BLOCK_GAP = 8
 
 
 def panel_inner_width(layout, theme):
@@ -2345,18 +2353,31 @@ def panel_row_rects(layout, theme):
     ]
 
 
-def panel_button_rects(layout, theme):
-    rows = panel_row_rects(layout, theme)
-    left_width = (rows[0].width - theme.gap) // 2
-    right_width = rows[0].width - left_width - theme.gap
-    left = pygame.Rect(rows[0].x, rows[0].y, left_width, BUTTON_HEIGHT)
+def panel_row_col_rects(layout, theme, row_index):
+    row = panel_row_rects(layout, theme)[row_index]
+    left_width = (row.width - theme.gap) // 2
+    right_width = row.width - left_width - theme.gap
+    left = pygame.Rect(row.x, row.y, left_width, BUTTON_HEIGHT)
     right = pygame.Rect(
-        rows[0].x + left_width + theme.gap,
-        rows[0].y,
+        row.x + left_width + theme.gap,
+        row.y,
         right_width,
         BUTTON_HEIGHT,
     )
-    return [left, right, rows[1], rows[2]]
+    return left, right
+
+
+def panel_button_rects(layout, theme):
+    rows = panel_row_rects(layout, theme)
+    end_turn, undo = panel_row_col_rects(layout, theme, 0)
+    buy_wind, resign = panel_row_col_rects(layout, theme, 2)
+    return [end_turn, undo, rows[1], buy_wind, resign]
+
+
+def pending_payment_rects(layout, theme):
+    rows = panel_row_rects(layout, theme)
+    cancel, _blank = panel_row_col_rects(layout, theme, 2)
+    return [rows[0], rows[1], cancel]
 
 
 def selected_panel_size(
@@ -2365,6 +2386,7 @@ def selected_panel_size(
     player_count,
     line_count=4,
     status_line_count=STATUS_LINE_COUNT,
+    header_extra=0,
 ):
     for size in PANEL_FONT_SIZES:
         linesize = theme.get_font(size).get_linesize()
@@ -2373,10 +2395,11 @@ def selected_panel_size(
             - BUTTON_STACK_HEIGHT
             - status_line_count * linesize
             - 2 * theme.gap
+            - header_extra
         )
         required = (
             player_count * (line_count * linesize)
-            + (player_count - 1) * theme.gap
+            + (player_count - 1) * PLAYER_BLOCK_GAP
         )
         if required <= area:
             return size
@@ -2384,7 +2407,12 @@ def selected_panel_size(
 
 
 def player_block_rects(
-    layout, theme, player_count, font_size, line_count=4
+    layout,
+    theme,
+    player_count,
+    font_size,
+    line_count=4,
+    header_extra=0,
 ):
     linesize = theme.get_font(font_size).get_linesize()
     block_height = line_count * linesize
@@ -2394,7 +2422,8 @@ def player_block_rects(
         pygame.Rect(
             inner_x,
             layout.panel_rect.y
-            + index * (block_height + theme.gap),
+            + header_extra
+            + index * (block_height + PLAYER_BLOCK_GAP),
             inner_width,
             block_height,
         )
@@ -2466,11 +2495,12 @@ def expected_button_surface(label_text, theme, size, enabled=True):
 def assert_panel_buttons_drawn(
     surface, theme, layout, controls, *, dimmed=False
 ):
-    rects = (
-        panel_button_rects(layout, theme)
-        if len(controls) == 4
-        else panel_row_rects(layout, theme)
-    )
+    if len(controls) == 5:
+        rects = panel_button_rects(layout, theme)
+    elif len(controls) == 3:
+        rects = pending_payment_rects(layout, theme)
+    else:
+        rects = panel_row_rects(layout, theme)
     for (label_text, enabled), button in zip(controls, rects):
         expected = expected_button_surface(
             label_text, theme, button.size, enabled=enabled
@@ -2630,8 +2660,11 @@ def expected_player_block(
 
     def draw_text(text, line_index, color=None):
         line_rect = pygame.Rect(0, line_index * linesize, width, linesize)
+        fitted = fit_test_text(font, text, width - 4)
+        if not fitted:
+            return
         rendered = font.render(
-            text, True, theme.text if color is None else color
+            fitted, True, theme.text if color is None else color
         )
         previous = block.get_clip()
         block.set_clip(line_rect)
@@ -2641,7 +2674,13 @@ def expected_player_block(
         )
         block.set_clip(previous)
 
-    draw_text(player.name, 0)
+    if getattr(player, "resigned", False):
+        marker = " (out)"
+        name_width = width - 4 - font.size(marker)[0]
+        name = fit_test_text(font, player.name, name_width) + marker
+    else:
+        name = player.name
+    draw_text(name, 0)
     draw_text(f"Pool: {len(player.pool)}", 1)
     draw_text(f"Rack: {len(player.rack)}", 2)
     line_rect = pygame.Rect(0, 3 * linesize, width, linesize)
@@ -2781,7 +2820,7 @@ def test_game_screen_draws_panel_blocks_for_players(size, player_count):
     if size == (1200, 800) and player_count == 4:
         assert font_size == 24
     if size == (800, 600) and player_count == 4:
-        assert font_size == 16
+        assert font_size == 18
     font = theme.get_font(font_size)
     blocks = player_block_rects(layout, theme, player_count, font_size)
     inner_width = panel_inner_width(layout, theme)
@@ -2822,6 +2861,70 @@ def test_game_screen_draws_panel_blocks_for_players(size, player_count):
     )
 
 
+@pytest.mark.parametrize("theme_cls", [Theme, AbyssalTheme])
+@pytest.mark.parametrize("player_count", [3, 4])
+def test_game_screen_three_and_four_player_panels_fit_800x600(
+    theme_cls, player_count
+):
+    screen, theme, _assets, _switches = make_render_screen(theme_cls)
+    game = make_panel_game(player_count)
+    screen.enter(game)
+    layout = compute_layout((800, 600))
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    panel = layout.panel_rect
+    controls = screen._panel_controls(layout)
+    assert min(control.rect.y for control in controls) == (
+        panel.bottom - BUTTON_STACK_HEIGHT
+    )
+    by_action = {control.action: control.rect for control in controls}
+    buy_wind = by_action[PanelAction.BUY_WIND]
+    resign = by_action[PanelAction.RESIGN]
+    assert resign.y == buy_wind.y
+    assert resign.left >= buy_wind.right
+
+    header_extra = 54 if theme.decorated else 0
+    font_size = selected_panel_size(
+        theme, layout, player_count, header_extra=header_extra
+    )
+    linesize = theme.get_font(font_size).get_linesize()
+    blocks = player_block_rects(
+        layout,
+        theme,
+        player_count,
+        font_size,
+        header_extra=header_extra,
+    )
+    stack_top = panel.bottom - BUTTON_STACK_HEIGHT
+    if theme.decorated:
+        status_top = max(
+            stack_top - theme.gap - STATUS_LINE_COUNT * linesize - 4,
+            stack_top - theme.gap - 52,
+        )
+    else:
+        status_top = stack_top - theme.gap - STATUS_LINE_COUNT * linesize
+    assert blocks[-1].bottom <= status_top
+    for block in blocks:
+        assert panel.contains(block)
+        for line_index in range(4):
+            line_rect = pygame.Rect(
+                block.x + 2,
+                block.y + line_index * linesize,
+                block.width - 4,
+                linesize,
+            )
+            assert any(
+                sum(
+                    abs(surface.get_at((x, y))[channel] - theme.text[channel])
+                    for channel in range(3)
+                )
+                < 100
+                for x in range(line_rect.left, line_rect.right)
+                for y in range(line_rect.top, line_rect.bottom)
+            )
+
+
 def test_game_screen_accent_block_outline_leaves_interior_unchanged():
     screen, theme, _assets, _switches = make_render_screen()
     game = make_panel_game(2)
@@ -2844,13 +2947,13 @@ def test_game_screen_accent_block_outline_leaves_interior_unchanged():
     assert_interior_unchanged(accented, plain, blocks[0], inset=2)
 
 
-def test_game_screen_selects_panel_font_24_and_16_for_four_players():
+def test_game_screen_selects_panel_font_24_and_18_for_four_players():
     screen, theme, assets, _switches = make_render_screen()
     game = make_panel_game(4)
     screen.enter(game)
     for size, expected_size in [
         ((1200, 800), 24),
-        ((800, 600), 16),
+        ((800, 600), 18),
     ]:
         layout = compute_layout(size)
         assert selected_panel_size(theme, layout, 4) == expected_size
@@ -2904,6 +3007,7 @@ def test_game_screen_draws_enabled_normal_buttons_in_fixed_area(size):
             ("Undo", False),
             ("Exchange", True),
             ("Buy Wind (3)", False),
+            ("Resign", True),
         ],
     )
 
@@ -2934,6 +3038,7 @@ def test_game_screen_buy_wind_label_matches_player_count_and_size(
             ("Undo", game.can_undo),
             ("Exchange", True),
             (f"Buy Wind ({cost})", True),
+            ("Resign", True),
         ],
     )
 
@@ -2970,6 +3075,7 @@ def test_game_screen_buy_wind_disabled_reasons_draw_disabled_and_ignore_click(
         ("Undo", active and game.can_undo),
         ("Exchange", exchange_enabled),
         (f"Buy Wind ({game.wind_buyback_cost})", False),
+        ("Resign", active),
     ]
     if game.game_over:
         assert_panel_buttons_drawn(surface, theme, layout, controls, dimmed=True)
@@ -3026,6 +3132,9 @@ class OutcomeNoneGame:
     def undo(self):
         return False
 
+    def resign(self):
+        return None
+
 
 def test_game_screen_game_over_without_winner_draws_game_over_status_and_no_accent():
     screen, theme, _assets, _switches = make_render_screen()
@@ -3049,6 +3158,7 @@ def test_game_screen_game_over_without_winner_draws_game_over_status_and_no_acce
             ("Undo", False),
             ("Exchange", False),
             ("Buy Wind (3)", False),
+            ("Resign", False),
         ],
         dimmed=True,
     )
@@ -3114,6 +3224,7 @@ def test_game_screen_game_over_winner_status_accent_and_rack_and_buttons():
             ("Undo", False),
             ("Exchange", False),
             ("Buy Wind (3)", False),
+            ("Resign", False),
         ],
         dimmed=True,
     )
@@ -3186,6 +3297,7 @@ def test_game_screen_draws_no_game_state(size):
             ("Undo", False),
             ("Exchange", False),
             ("Buy Wind", False),
+            ("Resign", False),
         ],
     )
     blank = pygame.Rect(
@@ -3258,6 +3370,42 @@ def test_game_screen_long_name_clips_and_moves_no_other_line():
     )
 
 
+def test_game_screen_resigned_long_name_keeps_out_marker_visible():
+    screen, theme, assets, switches = make_render_screen()
+    game = make_panel_game(4)
+    game.players[0].resigned = True
+    game.players[0].name = "W" * 40
+    screen.enter(game)
+    size = (800, 600)
+    layout = compute_layout(size)
+    surface = pygame.Surface(size)
+    screen.draw(surface, layout)
+
+    assert switches == []
+    font_size = selected_panel_size(theme, layout, 4)
+    font = theme.get_font(font_size)
+    blocks = player_block_rects(layout, theme, 4, font_size)
+    block = blocks[0]
+    inner_width = panel_inner_width(layout, theme)
+    expected = expected_player_block(
+        game.players[0],
+        font,
+        theme,
+        assets,
+        inner_width,
+        block.height,
+    )
+    inner = pygame.Rect(
+        block.x + 2, block.y + 2, block.width - 4, block.height - 4
+    )
+    expected_inner = pygame.Rect(2, 2, block.width - 4, block.height - 4)
+    assert pygame.image.tobytes(
+        surface.subsurface(inner), "RGB"
+    ) == pygame.image.tobytes(
+        expected.subsurface(expected_inner), "RGB"
+    )
+
+
 def snapshot_game(game):
     board_tiles = tuple(
         game.board.tile_at((row, col))
@@ -3271,6 +3419,7 @@ def snapshot_game(game):
             tuple(player.rack),
             player.sunstones,
             player.halfstones,
+            getattr(player, "resigned", False),
         )
         for player in game.players
     )
@@ -3860,6 +4009,9 @@ class RaisingPlacementGame:
 
     def undo(self):
         return False
+
+    def resign(self):
+        return None
 
 
 @pytest.mark.parametrize(
@@ -4717,6 +4869,7 @@ def test_game_screen_wind_entry_refused_keeps_selection_state_and_feedback(
             ("Undo", game.can_undo),
             ("Exchange", exchange_enabled),
             ("Buy Wind (3)", False),
+            ("Resign", True),
         ],
     )
 
@@ -5042,6 +5195,7 @@ def test_game_screen_exchange_button_disabled(case):
             ("Undo", game.can_undo),
             ("Exchange", False),
             ("Buy Wind (3)", False),
+            ("Resign", True),
         ],
     )
 
@@ -5183,14 +5337,13 @@ def test_game_screen_payment_cancel_clears_placement_selection(cancel_method):
     screen, theme, _assets, _switches = make_render_screen()
     _surface, layout = enter_and_draw(screen, game)
     slot = rack_slots(layout, theme.gap)[0]
-    rows = panel_row_rects(layout, theme)
     click_slot(screen, slot)
     click(screen, cell_rect(layout, 4, 5).center)
     assert screen.pending_action == PendingPlacement(0, (4, 5))
     before = snapshot_game(game)
 
     if cancel_method == "button":
-        click_center(screen, rows[2])
+        click_center(screen, pending_payment_rects(layout, theme)[2])
     elif cancel_method == "escape":
         screen.handle_event(keydown(pygame.K_ESCAPE))
     else:
@@ -5221,7 +5374,7 @@ def test_game_screen_payment_cancel_clears_exchange_selection(cancel_method):
     before = snapshot_game(game)
 
     if cancel_method == "button":
-        click_center(screen, rows[2])
+        click_center(screen, pending_payment_rects(layout, theme)[2])
     elif cancel_method == "escape":
         screen.handle_event(keydown(pygame.K_ESCAPE))
     else:
@@ -5271,7 +5424,7 @@ def test_game_screen_unaffordable_pending_payment_disables_choices():
     assert screen.dragging is False
     assert snapshot_game(game) == before
 
-    click_center(screen, rows[2])
+    click_center(screen, pending_payment_rects(layout, theme)[2])
     assert screen.pending_action is None
     assert screen.selected_index is None
     assert screen.exchange_mode is False
@@ -5297,7 +5450,7 @@ def test_game_screen_payment_buttons_show_full_labels_at_minimum_size():
         ("Cancel", True),
     ]
     for (label_text, _enabled), button in zip(
-        labels, panel_row_rects(layout, theme)
+        labels, pending_payment_rects(layout, theme)
     ):
         assert any(
             theme.get_font(size).size(label_text)[0] <= button.width - 8
@@ -5356,6 +5509,7 @@ def test_game_screen_inactive_panel_buttons_disabled_and_ignore_clicks(
         ("Undo", False),
         ("Exchange", False),
         (expected_buy_label, False),
+        ("Resign", False),
     ]
     if finished:
         assert_panel_buttons_drawn(surface, theme, layout, controls, dimmed=True)
@@ -5436,6 +5590,9 @@ class RaisingPaidPlacementGame:
     def undo(self):
         return False
 
+    def resign(self):
+        return None
+
 
 def test_game_screen_rejected_payment_keeps_pending_state_and_feedback():
     game = RaisingPaidPlacementGame()
@@ -5469,7 +5626,7 @@ def test_game_screen_rejected_payment_keeps_pending_state_and_feedback():
         ],
     )
 
-    click_center(screen, rows[2])
+    click_center(screen, pending_payment_rects(layout, theme)[2])
     assert screen.pending_action is None
     assert screen.selected_index is None
     assert screen.exchange_mode is False
@@ -5633,6 +5790,7 @@ def test_game_screen_wind_rack_click_active_cancels_and_other_wind_switches():
             ("Undo", game.can_undo),
             ("Exchange", True),
             ("Buy Wind (3)", False),
+            ("Resign", True),
         ],
     )
     assert_board_wind_outlines(surface, baseline, layout, theme, set())
@@ -5676,6 +5834,7 @@ def test_game_screen_wind_colour_tile_click_exits_to_placement_selection():
             ("Undo", game.can_undo),
             ("Exchange", True),
             ("Buy Wind (3)", False),
+            ("Resign", True),
         ],
     )
     for pos in ((3, 4), (5, 4), (4, 3), (4, 5)):
@@ -5755,6 +5914,7 @@ def test_game_screen_mouse_only_wind_play_moves_tile_and_clears_mode():
             ("Undo", game.can_undo),
             ("Exchange", False),
             ("Buy Wind (3)", False),
+            ("Resign", True),
         ],
     )
 
@@ -5870,6 +6030,7 @@ def test_game_screen_paid_wind_waits_for_payment_and_applies_it(
             ("Undo", game.can_undo),
             ("Exchange", False),
             ("Buy Wind (3)", buy_enabled),
+            ("Resign", True),
         ],
     )
 
@@ -6013,6 +6174,7 @@ def test_game_screen_winning_wind_play_ends_game_and_disables_panel():
             ("Undo", False),
             ("Exchange", False),
             ("Buy Wind (3)", False),
+            ("Resign", False),
         ],
         dimmed=True,
     )
@@ -6057,7 +6219,11 @@ def test_game_screen_wind_cancel_paths_at_each_stage(
     assert screen.wind_index == 0
 
     if cancel_method == "button":
-        cancel_button = rows[2] if stage == "payment-pending" else rows[0]
+        cancel_button = (
+            pending_payment_rects(layout, theme)[2]
+            if stage == "payment-pending"
+            else rows[0]
+        )
         click_center(screen, cancel_button)
     elif cancel_method == "escape":
         screen.handle_event(keydown(pygame.K_ESCAPE))
@@ -6087,6 +6253,7 @@ def test_game_screen_wind_cancel_paths_at_each_stage(
             ("Undo", game.can_undo),
             ("Exchange", True),
             ("Buy Wind (3)", False),
+            ("Resign", True),
         ],
     )
     assert_board_wind_outlines(surface, baseline, layout, theme, set())
@@ -9495,6 +9662,7 @@ def test_game_screen_undo_button_updates_board_rack_and_status():
             ("Undo", True),
             ("Exchange", False),
             ("Buy Wind (3)", False),
+            ("Resign", True),
         ],
     )
     assert buttons[0].right < buttons[1].left
@@ -9521,6 +9689,7 @@ def test_game_screen_undo_button_updates_board_rack_and_status():
             ("Undo", False),
             ("Exchange", True),
             ("Buy Wind (3)", False),
+            ("Resign", True),
         ],
     )
 
@@ -9541,6 +9710,7 @@ def test_game_screen_undo_disabled_without_history_ignores_click():
             ("Undo", False),
             ("Exchange", True),
             ("Buy Wind (3)", False),
+            ("Resign", True),
         ],
     )
     click_center(screen, buttons[1])
@@ -9573,6 +9743,7 @@ def test_game_screen_undo_disabled_after_game_over_ignores_click_and_key():
             ("Undo", False),
             ("Exchange", False),
             ("Buy Wind (3)", False),
+            ("Resign", False),
         ],
         dimmed=True,
     )
@@ -9615,6 +9786,7 @@ def test_game_screen_themed_layout_shows_undo_control(monkeypatch):
         ("Undo", True, PanelAction.UNDO),
         ("Exchange", False, PanelAction.EXCHANGE),
         ("Buy Wind (3)", False, PanelAction.BUY_WIND),
+        ("Resign", True, PanelAction.RESIGN),
     ]
     assert controls[1].rect == panel_button_rects(layout, theme)[1]
     surface = pygame.Surface(layout.window_size)
@@ -9864,3 +10036,503 @@ def test_game_screen_undo_clears_selection_drag_pressed_and_feedback():
     assert screen._feedback_time == 0.0
     assert game.can_undo is False
     assert game.board.tile_at((4, 4)) is None
+
+
+def make_resign_multiplayer_game(player_count):
+    names = ["Alice", "Bob", "Carol", "Dave"][:player_count]
+    board = Board()
+    board.seed((4, 4), Tile(Color.RED, Shape.BIRD))
+    players = [
+        make_player(
+            names[0],
+            rack=[
+                Tile(Color.NAVY, Shape.BIRD),
+                Tile(Color.YELLOW, Shape.BIRD),
+            ],
+            pool=[Tile(Color.PURPLE, Shape.BIRD)],
+        )
+    ] + [
+        make_player(name, rack=[Tile(Color.NAVY, Shape.BIRD)])
+        for name in names[1:]
+    ]
+    game = Game(board, players, 0)
+    game.place_tile(0, (4, 5))
+    return game
+
+
+@pytest.mark.parametrize(
+    ("player_count", "expected_text"),
+    [
+        (2, "Alice will lose the game."),
+        (
+            3,
+            (
+                "Alice will be out and play continues only if legal moves remain; "
+                "otherwise the game ends at once."
+            ),
+        ),
+        (
+            4,
+            (
+                "Alice will be out and play continues only if legal moves remain; "
+                "otherwise the game ends at once."
+            ),
+        ),
+    ],
+)
+def test_game_screen_resign_dialog_layout_and_text(player_count, expected_text):
+    game = make_panel_game(player_count)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    buttons = panel_button_rects(layout, theme)
+
+    click_center(screen, buttons[4])
+
+    assert screen._resign_dialog_open is True
+    assert screen._resign_dialog_heading() == "Resign game?"
+    assert screen._resign_dialog_text() == expected_text
+    card = screen._resign_dialog_card_rect(layout)
+    assert card.center == layout.content_rect.center
+    assert layout.content_rect.contains(card)
+    dialog_buttons = screen._resign_dialog_buttons(layout)
+    assert [button.label for button in dialog_buttons] == ["Resign", "Cancel"]
+    first, second = (button.rect for button in dialog_buttons)
+    assert card.contains(first) and card.contains(second)
+    assert first.left == card.left + 24
+    assert second.right == card.right - 24
+    assert first.right < second.left
+    assert first.bottom == card.bottom - 24
+    assert second.bottom == card.bottom - 24
+
+
+@pytest.mark.parametrize("theme_cls", [Theme, AbyssalTheme])
+@pytest.mark.parametrize("player_count", [2, 3, 4])
+def test_game_screen_resign_dialog_keeps_consequence_visible_for_long_name(
+    theme_cls, player_count
+):
+    screen, theme, _assets, _switches = make_render_screen(theme_cls)
+    game = make_panel_game(player_count)
+    _surface, layout = enter_and_draw(screen, game)
+    click_center(screen, panel_button_rects(layout, theme)[4])
+    consequence = (
+        "will lose the game."
+        if player_count == 2
+        else (
+            "will be out and play continues only if legal moves remain; "
+            "otherwise the game ends at once."
+        )
+    )
+
+    for name in ["Alice", "W" * 40]:
+        game.players[0].name = name
+        drawn = []
+        original_blit_text = screen._blit_text
+
+        def spy_blit_text(
+            surface,
+            font,
+            text,
+            color,
+            rect,
+            drawn=drawn,
+            original_blit_text=original_blit_text,
+        ):
+            drawn.append(screen._fit_text(font, text, rect.width - 4))
+            original_blit_text(surface, font, text, color, rect)
+
+        screen._blit_text = spy_blit_text
+        try:
+            surface = pygame.Surface(layout.window_size)
+            screen.draw(surface, layout)
+        finally:
+            screen._blit_text = original_blit_text
+        rendered = " ".join(part for part in drawn if part)
+        assert consequence in rendered
+
+
+def test_game_screen_resign_dialog_draws_scrim_and_closes_cleanly():
+    game = make_panel_game(2)
+    screen, theme, _assets, _switches = make_render_screen()
+    baseline, layout = enter_and_draw(screen, game)
+    buttons = panel_button_rects(layout, theme)
+
+    click_center(screen, buttons[4])
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    dialog_buttons = screen._resign_dialog_buttons(layout)
+
+    assert surface.get_at((0, 0))[:3] == dimmed_color(theme.background)
+    assert pygame.image.tobytes(surface, "RGB") != pygame.image.tobytes(
+        baseline, "RGB"
+    )
+    for button in dialog_buttons:
+        assert surface.get_at(button.rect.topleft)[:3] == theme.text
+
+    click_center(screen, dialog_buttons[1].rect)
+    assert screen._resign_dialog_open is False
+    closed = pygame.Surface(layout.window_size)
+    screen.draw(closed, layout)
+    assert pygame.image.tobytes(closed, "RGB") == pygame.image.tobytes(
+        baseline, "RGB"
+    )
+
+
+def test_game_screen_resign_dialog_draws_in_decorated_theme(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pygame.init()
+    pygame.display.set_mode((1, 1))
+    pygame.font.init()
+    theme = AbyssalTheme()
+    assets = AssetLoader()
+    switches = []
+    screen = GameScreen(
+        theme,
+        assets,
+        lambda screen_id, payload=None: switches.append((screen_id, payload)),
+    )
+    game = make_panel_game(2)
+    screen.enter(game)
+    layout = compute_layout((1200, 800))
+    baseline = pygame.Surface(layout.window_size)
+    screen.draw(baseline, layout)
+
+    click_center(screen, panel_button_rects(layout, theme)[4])
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    assert screen._resign_dialog_open is True
+    assert surface.get_at((0, 0))[:3] != baseline.get_at((0, 0))[:3]
+    assert pygame.image.tobytes(surface, "RGB") != pygame.image.tobytes(
+        baseline, "RGB"
+    )
+    assert switches == []
+
+
+@pytest.mark.parametrize("cancel_method", ["button", "escape"])
+def test_game_screen_resign_dialog_cancel_preserves_game_and_selection(
+    cancel_method,
+):
+    game = make_second_placement_game(sunstones=1)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    click(screen, slot.center)
+    screen._set_feedback("keep me")
+    before = snapshot_game(game)
+    buttons = panel_button_rects(layout, theme)
+
+    click_center(screen, buttons[4])
+    assert screen._resign_dialog_open is True
+    assert screen.selected_index == 0
+    assert screen.dragging is True
+    assert screen._feedback_text == "keep me"
+    assert snapshot_game(game) == before
+
+    if cancel_method == "button":
+        dialog_buttons = screen._resign_dialog_buttons(layout)
+        assert dialog_buttons[1].label == "Cancel"
+        click_center(screen, dialog_buttons[1].rect)
+    else:
+        screen.handle_event(keydown(pygame.K_ESCAPE))
+
+    assert screen._resign_dialog_open is False
+    assert screen.selected_index == 0
+    assert screen.dragging is True
+    assert screen._feedback_text == "keep me"
+    assert snapshot_game(game) == before
+    assert game.current_player.resigned is False
+
+
+def test_game_screen_resign_dialog_blocks_board_panel_and_other_input():
+    game = make_second_placement_game(sunstones=1)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    slot = rack_slots(layout, theme.gap)[0]
+    click(screen, slot.center)
+    before = snapshot_game(game)
+    panel_buttons = panel_button_rects(layout, theme)
+
+    click_center(screen, panel_buttons[4])
+    assert screen._resign_dialog_open is True
+
+    for button in panel_buttons:
+        click_center(screen, button)
+    click(screen, slot.center)
+    release(screen, slot.center)
+    cell = cell_rect(layout, 4, 5)
+    click(screen, cell.center)
+    click(screen, cell.center, button=3)
+    motion(screen, cell.center)
+    release(screen, cell.center)
+    screen.handle_event(keydown(pygame.K_z, pygame.KMOD_CTRL))
+    screen.handle_event(keydown(pygame.K_RETURN))
+    screen.handle_event(keydown(pygame.K_SPACE))
+    screen.handle_event(keydown(pygame.K_a))
+
+    assert screen._resign_dialog_open is True
+    assert screen.selected_index == 0
+    assert screen.dragging is True
+    assert screen.pending_action is None
+    assert screen.exchange_mode is False
+    assert screen._feedback_text == ""
+    assert snapshot_game(game) == before
+    assert _switches == []
+
+
+def test_game_screen_resign_rejected_shows_feedback_and_keeps_dialog(monkeypatch):
+    game = make_panel_game(2)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+
+    def reject():
+        raise ValueError("cannot resign now")
+
+    monkeypatch.setattr(game, "resign", reject)
+    click_center(screen, panel_button_rects(layout, theme)[4])
+    dialog_buttons = screen._resign_dialog_buttons(layout)
+    click_center(screen, dialog_buttons[0].rect)
+
+    assert screen._resign_dialog_open is True
+    assert screen._feedback_text == "cannot resign now"
+    assert game.players[0].resigned is False
+
+
+def test_game_screen_resign_confirmed_two_player_ends_game_and_blocks_undo():
+    game = make_second_placement_game(sunstones=0)
+    assert game.can_undo is True
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    buttons = panel_button_rects(layout, theme)
+
+    click_center(screen, buttons[4])
+    dialog_buttons = screen._resign_dialog_buttons(layout)
+    click_center(screen, dialog_buttons[0].rect)
+
+    assert screen._resign_dialog_open is False
+    assert game.players[0].resigned is True
+    assert game.outcome == Outcome(game.players[1], EndReason.RESIGN)
+    assert game.can_undo is False
+    assert screen._overlay_visible() is True
+    assert screen._overlay_heading() == "Bob wins"
+    assert screen._overlay_reason() == "Alice resigned."
+    before = snapshot_game(game)
+    click_center(screen, buttons[1])
+    screen._undo()
+    assert snapshot_game(game) == before
+
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_status_text(surface, theme, layout, "Bob wins", dimmed=True)
+    assert_panel_buttons_drawn(
+        surface,
+        theme,
+        layout,
+        [
+            ("End Turn", False),
+            ("Undo", False),
+            ("Exchange", False),
+            ("Buy Wind (3)", False),
+            ("Resign", False),
+        ],
+        dimmed=True,
+    )
+
+
+@pytest.mark.parametrize("player_count", [3, 4])
+def test_game_screen_resign_confirmed_multiplayer_eliminates_and_skips_turn(
+    player_count,
+):
+    game = make_resign_multiplayer_game(player_count)
+    placed = game.board.tile_at((4, 5))
+    assert placed is not None
+    screen, theme, assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    buttons = panel_button_rects(layout, theme)
+
+    click_center(screen, buttons[4])
+    dialog_buttons = screen._resign_dialog_buttons(layout)
+    click_center(screen, dialog_buttons[0].rect)
+
+    assert screen._resign_dialog_open is False
+    assert game.players[0].resigned is True
+    assert game.outcome is None
+    assert game.current_player is game.players[1]
+    assert game.board.tile_at((4, 5)) == placed
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_panel_blocks(surface, theme, assets, game, layout)
+
+    seen = []
+    names = [player.name for player in game.players]
+    for _ in range(player_count - 1):
+        seen.append(game.current_player.name)
+        click_center(screen, panel_button_rects(layout, theme)[0])
+    assert seen == names[1:]
+    assert game.current_player is game.players[1]
+
+
+def test_game_screen_resign_disabled_and_ignored_during_computer_turn():
+    game = make_computer_game()
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    controls = screen._panel_controls(layout)
+    assert controls[4].label == "Resign"
+    assert controls[4].action is PanelAction.RESIGN
+    assert controls[4].enabled is False
+    before = snapshot_game(game)
+
+    click_center(screen, panel_button_rects(layout, theme)[4])
+
+    assert screen._resign_dialog_open is False
+    assert snapshot_game(game) == before
+
+
+@pytest.mark.parametrize("mode", ["payment", "exchange", "wind"])
+def test_game_screen_resign_position_inert_in_pending_modes(mode):
+    if mode == "payment":
+        game = make_second_placement_game(sunstones=1)
+    elif mode == "exchange":
+        game = make_fresh_exchange_game()
+    else:
+        game = make_paid_wind_game(2, 2)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+    buttons = panel_button_rects(layout, theme)
+    if mode == "payment":
+        slot = rack_slots(layout, theme.gap)[0]
+        click_slot(screen, slot)
+        click(screen, cell_rect(layout, 4, 5).center)
+        assert screen.pending_action is not None
+    elif mode == "exchange":
+        click_center(screen, buttons[2])
+        assert screen.exchange_mode is True
+    else:
+        slot = rack_slots(layout, theme.gap)[0]
+        click(screen, slot.center)
+        click(screen, cell_rect(layout, 4, 4).center)
+        assert screen.wind_index == 0
+    before = snapshot_game(game)
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+    assert_blank_button(surface, theme, buttons[4])
+
+    click_center(screen, buttons[4])
+
+    assert screen._resign_dialog_open is False
+    assert snapshot_game(game) == before
+
+
+def test_game_screen_resign_dialog_keeps_turn_timer_running_and_timeout_closes():
+    board = Board()
+    board.seed((4, 4), Tile(Color.RED, Shape.BIRD))
+    game, source = make_turn_timer_game(
+        board=board,
+        alice_rack=[Tile(Color.NAVY, Shape.BIRD)],
+        alice_pool=[
+            Tile(Color.RED, Shape.TURTLE),
+            Tile(Color.NAVY, Shape.TURTLE),
+            Tile(Color.RED, Shape.BIRD),
+            Tile(Color.NAVY, Shape.BIRD),
+        ],
+        bob_rack=[Tile(Color.RED, Shape.TURTLE)],
+    )
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+
+    click_center(screen, panel_button_rects(layout, theme)[4])
+    assert screen._resign_dialog_open is True
+    source.advance(30)
+    screen.update(0)
+    assert screen._resign_dialog_open is True
+    assert game.current_player is game.players[0]
+    assert game.clock.remaining_seconds == 30.0
+
+    source.advance(30)
+    screen.update(0)
+
+    assert screen._resign_dialog_open is False
+    assert game.current_player is game.players[1]
+    assert game.outcome is None
+    assert screen._feedback_text == "Alice's turn timed out. Rack refilled."
+    assert_input_state_cleared(screen)
+
+
+def test_game_screen_resign_dialog_closes_on_chess_timeout():
+    game, source = make_chess_game(ChessPreset.BULLET)
+    screen, theme, _assets, _switches = make_render_screen()
+    _surface, layout = enter_and_draw(screen, game)
+
+    click_center(screen, panel_button_rects(layout, theme)[4])
+    assert screen._resign_dialog_open is True
+    source.advance(90)
+    screen.update(0)
+
+    assert screen._resign_dialog_open is False
+    assert game.outcome == Outcome(game.players[1], EndReason.TIMEOUT)
+    assert screen._overlay_visible() is True
+    assert screen._overlay_reason() == "Alice's time ran out."
+    assert_input_state_cleared(screen)
+
+
+def test_game_screen_overlay_resignation_reason_lists_resigned_players():
+    players = [
+        make_player("Alice"),
+        make_player("Bob"),
+        make_player("Cara"),
+    ]
+    players[0].resigned = True
+    game = make_finished_game(players, players[2], EndReason.RESIGN)
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(game)
+
+    assert screen._overlay_heading() == "Cara wins"
+    assert screen._overlay_reason() == "Alice resigned."
+
+    players[1].resigned = True
+    assert screen._overlay_reason() == "Alice and Bob resigned."
+
+
+def test_game_screen_overlay_resignation_tie_names_resignation():
+    players = [
+        make_player("Alice"),
+        make_player("Bob", rack=[WIND_TILE]),
+        make_player("Cara", rack=[WIND_TILE]),
+    ]
+    players[0].resigned = True
+    game = make_finished_game(players, None, EndReason.RESIGN)
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(game)
+
+    assert screen._overlay_heading() == "Bob and Cara tie"
+    assert screen._overlay_reason() == "Alice resigned."
+
+
+def test_game_screen_series_resignation_credits_winner_and_next_game_restores_players():
+    series = MatchSeries(("Alice", "Bob"), 0, MatchKind.NORMAL, seed=42)
+    game = series.current_game
+    config = default_config(names=("Alice", "Bob"), match=SetupMatch.NORMAL)
+    snapshot = SetupSnapshot(("Alice", "Bob"), 0, config)
+    screen, _theme, _assets, _switches = make_render_screen()
+    screen.enter(GameStartPayload(game, lambda _config: series, snapshot, series))
+    layout = compute_layout((1200, 800))
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    click_center(screen, panel_button_rects(layout, _theme)[4])
+    dialog_buttons = screen._resign_dialog_buttons(layout)
+    click_center(screen, dialog_buttons[0].rect)
+
+    assert game.outcome == Outcome(game.players[1], EndReason.RESIGN)
+    assert screen._overlay_heading() == "Bob wins game 1"
+    assert screen._overlay_count_lines() == [
+        "Alice: 0 of 2 wins",
+        "Bob: 1 of 2 wins",
+    ]
+    next_button = screen._overlay_buttons(layout)[0]
+    assert next_button.label == "Next Game"
+    click_center(screen, next_button.rect)
+
+    assert series.wins == {"Alice": 0, "Bob": 1}
+    next_game = screen.game
+    assert [player.name for player in next_game.players] == ["Alice", "Bob"]
+    assert all(player.resigned is False for player in next_game.players)

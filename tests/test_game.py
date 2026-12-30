@@ -87,6 +87,7 @@ def test_outcome_and_enums_shape():
         "IMMEDIATE_WIN",
         "FORCED_PASS",
         "TIMEOUT",
+        "RESIGN",
     ]
     assert [member.name for member in Payment] == ["SUNSTONE", "HALFSTONES"]
     assert [field.name for field in fields(Outcome)] == ["winner", "reason"]
@@ -119,6 +120,12 @@ def test_outcome_immediate_win_without_winner_raises_value_error():
 def test_outcome_timeout_without_winner_raises_value_error():
     with pytest.raises(ValueError):
         Outcome(None, EndReason.TIMEOUT)
+
+
+def test_outcome_resign_allows_winner_or_tie():
+    alice = Player("Alice")
+    assert Outcome(alice, EndReason.RESIGN).winner is alice
+    assert Outcome(None, EndReason.RESIGN).winner is None
 
 
 @pytest.mark.parametrize("board", [None, "board", 42, object()])
@@ -807,6 +814,226 @@ def test_voluntary_turn_end_before_and_after_placement_with_legal_moves():
     game.end_turn()
     assert game.outcome is None
     assert game.current_player is bob
+
+
+def test_resign_two_player_ends_at_once_with_opponent_win():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", pool=[NAVY_BIRD], rack=[RED_BIRD, NAVY_TURTLE])
+    bob = Player("Bob")
+    game = Game(board, [alice, bob], 0)
+    game.place_tile(0, (4, 5))
+    assert game.can_undo is True
+
+    game.resign()
+
+    assert alice.resigned is True
+    assert game.outcome == Outcome(bob, EndReason.RESIGN)
+    assert game.game_over is True
+    assert game.board.tile_at((4, 5)) is RED_BIRD
+    assert game.can_undo is False
+    assert game.undo() is False
+
+
+@pytest.mark.parametrize("player_count", [3, 4])
+def test_resign_multiplayer_skips_player_preserves_tiles_and_ends_when_one_remains(
+    player_count,
+):
+    names = ["Alice", "Bob", "Carol", "Dave"][:player_count]
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    players = [
+        Player(
+            names[0],
+            pool=[PURPLE_BIRD],
+            rack=[NAVY_BIRD, YELLOW_BIRD],
+        )
+    ] + [
+        Player(name, pool=[NAVY_BIRD], rack=[NAVY_TURTLE])
+        for name in names[1:]
+    ]
+    alice = players[0]
+    game = Game(board, players, 0)
+    game.place_tile(0, (4, 5))
+
+    game.resign()
+
+    assert alice.resigned is True
+    assert game.outcome is None
+    assert game.current_player is players[1]
+    assert game.board.tile_at((4, 5)) is NAVY_BIRD
+    assert game.has_legal_action(alice) is False
+    game.place_tile(0, (4, 6))
+    assert game.board.tile_at((4, 6)) is NAVY_TURTLE
+    game.end_turn()
+    seen = [game.current_player_index]
+    for _ in range(player_count - 2):
+        game.end_turn()
+        seen.append(game.current_player_index)
+    assert 0 not in seen
+    assert game.current_player is players[1]
+
+    game.resign()
+
+    if player_count == 3:
+        assert game.outcome == Outcome(players[2], EndReason.RESIGN)
+    else:
+        assert game.outcome is None
+        assert game.current_player is players[2]
+        game.resign()
+        assert game.outcome == Outcome(players[3], EndReason.RESIGN)
+        assert players[3].resigned is False
+
+
+def test_resign_no_legal_moves_excludes_resigned_player_from_fewest_tiles():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", rack=[NAVY_TURTLE])
+    bob = Player("Bob", rack=[NAVY_TURTLE, NAVY_TURTLE], sunstones=5)
+    carol = Player("Carol", rack=[NAVY_TURTLE])
+    game = Game(board, [alice, bob, carol], 0)
+
+    game.resign()
+
+    assert game.outcome == Outcome(carol, EndReason.RESIGN)
+    assert bob.sunstones == 3
+
+
+def test_resign_no_legal_moves_allows_tie_among_remaining_players():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice")
+    bob = Player("Bob", rack=[NAVY_TURTLE])
+    carol = Player("Carol", rack=[NAVY_TURTLE])
+    game = Game(board, [alice, bob, carol], 0)
+
+    game.resign()
+
+    assert game.outcome == Outcome(None, EndReason.RESIGN)
+
+
+def test_resign_with_accumulated_no_progress_continues_when_legal_moves_remain():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", rack=[NAVY_TURTLE])
+    bob = Player("Bob", rack=[NAVY_BIRD], kind=PlayerKind.COMPUTER)
+    carol = Player("Carol", rack=[NAVY_BIRD], kind=PlayerKind.COMPUTER)
+    game = Game(board, [alice, bob, carol], 0)
+    game._no_progress_turns = 1
+
+    game.resign()
+
+    assert game.outcome is None
+    assert game.current_player is bob
+
+
+def test_resign_then_no_progress_turn_continues_when_legal_moves_remain():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", rack=[NAVY_BIRD])
+    bob = Player("Bob", rack=[NAVY_BIRD], kind=PlayerKind.COMPUTER)
+    carol = Player("Carol", rack=[NAVY_BIRD], kind=PlayerKind.COMPUTER)
+    game = Game(board, [alice, bob, carol], 0)
+
+    game.end_turn()
+    game.end_turn()
+    game.resign()
+    assert game.outcome is None
+    assert game.current_player is alice
+
+    game.end_turn()
+
+    assert game.outcome is None
+    assert game.current_player is bob
+
+
+def test_resign_undo_stops_at_resignation_and_undoes_later_actions():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", pool=[PURPLE_BIRD], rack=[NAVY_BIRD, YELLOW_BIRD])
+    bob = Player("Bob", pool=[NAVY_BIRD], rack=[NAVY_TURTLE])
+    carol = Player("Carol", pool=[NAVY_BIRD], rack=[NAVY_TURTLE])
+    game = Game(board, [alice, bob, carol], 0)
+    game.place_tile(0, (4, 5))
+    game.resign()
+    assert game.can_undo is False
+    assert game.undo() is False
+    assert alice.resigned is True
+    assert game.board.tile_at((4, 5)) is NAVY_BIRD
+
+    game.place_tile(0, (4, 6))
+    assert game.board.tile_at((4, 6)) is NAVY_TURTLE
+    assert game.can_undo is True
+    assert game.undo() is True
+    assert game.board.tile_at((4, 6)) is None
+    assert game.board.tile_at((4, 5)) is NAVY_BIRD
+    assert alice.resigned is True
+    assert game.current_player is bob
+    assert game.can_undo is False
+    assert game.undo() is False
+
+
+def test_resign_settles_turn_timer_and_advances_to_next_active():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    source = FakeTimeSource()
+    alice = Player("Alice", pool=[NAVY_BIRD], rack=[NAVY_TURTLE])
+    bob = Player("Bob", pool=[NAVY_BIRD], rack=[NAVY_TURTLE])
+    carol = Player("Carol", pool=[NAVY_BIRD], rack=[NAVY_TURTLE])
+    game = Game(
+        board,
+        [alice, bob, carol],
+        0,
+        clock=TurnTimer(),
+        time_source=source,
+    )
+    source.advance(10)
+
+    game.resign()
+
+    assert game.current_player is bob
+    assert game.clock.is_running is True
+    assert game.clock.active_player is bob
+    assert game.clock.remaining_seconds == 60.0
+    source.advance(60)
+    assert game.update_clock() is True
+    assert game.current_player is carol
+    source.advance(60)
+    assert game.update_clock() is True
+    assert game.current_player is bob
+
+
+def test_resign_chess_clock_stops_without_settling_resigning_turn():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    source = FakeTimeSource()
+    alice = Player("Alice", pool=[NAVY_BIRD], rack=[NAVY_TURTLE])
+    bob = Player("Bob")
+    game = Game(
+        board,
+        [alice, bob],
+        0,
+        clock=ChessClock(ChessPreset.REGULATION),
+        time_source=source,
+    )
+    source.advance(10)
+
+    game.resign()
+
+    assert game.outcome == Outcome(bob, EndReason.RESIGN)
+    assert game.clock.is_running is False
+    assert game.clock.remaining_seconds == (290.0, 300.0)
+    source.advance(1000)
+    assert game.update_clock() is False
+    assert game.outcome == Outcome(bob, EndReason.RESIGN)
+
+
+def test_resign_raises_after_game_over():
+    alice = Player("Alice", pool=[], rack=[RED_BIRD])
+    game = Game(Board(), [alice, Player("Bob")], 0)
+    game.place_tile(0, (4, 4))
+    with pytest.raises(ValueError, match="game is over"):
+        game.resign()
 
 
 def test_forced_pass_unique_fewest_remaining_tiles_wins():

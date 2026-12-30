@@ -14,11 +14,17 @@ class Player:
     sunstones: int = 0
     halfstones: int = 0
     kind: PlayerKind = PlayerKind.HUMAN
+    resigned: bool = False
 
     def __setattr__(self, attr: str, value: object) -> None:
         if attr == "kind":
             if not isinstance(value, PlayerKind):
                 raise TypeError("kind must be a PlayerKind")
+            object.__setattr__(self, attr, value)
+            return
+        if attr == "resigned":
+            if not isinstance(value, bool):
+                raise TypeError("resigned must be a bool")
             object.__setattr__(self, attr, value)
             return
         if attr == "name":

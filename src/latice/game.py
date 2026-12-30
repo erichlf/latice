@@ -29,6 +29,7 @@ class EndReason(Enum):
     IMMEDIATE_WIN = auto()
     FORCED_PASS = auto()
     TIMEOUT = auto()
+    RESIGN = auto()
 
 
 class Payment(Enum):
@@ -57,6 +58,7 @@ class _PlayerSnapshot(NamedTuple):
     pool: tuple[Tile, ...]
     sunstones: int
     halfstones: int
+    resigned: bool
 
 
 @dataclass(frozen=True)
@@ -253,6 +255,7 @@ class Game:
                     pool=tuple(member.pool),
                     sunstones=member.sunstones,
                     halfstones=member.halfstones,
+                    resigned=member.resigned,
                 )
                 for member in self._players
             ),
@@ -282,6 +285,7 @@ class Game:
             player.pool = list(saved.pool)
             player.sunstones = saved.sunstones
             player.halfstones = saved.halfstones
+            player.resigned = saved.resigned
         self._wind_discard[:] = snapshot.wind_discard
         self._current_index = snapshot.current_index
         self._turn_placements = snapshot.turn_placements
@@ -544,6 +548,8 @@ class Game:
             raise TypeError("player must be a Player")
         if not any(member is player for member in self._players):
             raise ValueError("player is not in this game")
+        if player.resigned:
+            return False
         sim_rack = list(player.rack)
         sim_pool = list(player.pool)
         while len(sim_rack) < 5 and sim_pool:
@@ -580,6 +586,34 @@ class Game:
                         return True
         return False
 
+    def _active_players(self) -> list[Player]:
+        return [member for member in self._players if not member.resigned]
+
+    def _next_active_index(self) -> int:
+        index = self._current_index
+        for _ in range(len(self._players)):
+            index = (index + 1) % len(self._players)
+            if not self._players[index].resigned:
+                return index
+        return index
+
+    def resign(self) -> None:
+        if self._outcome is not None:
+            raise ValueError("game is over")
+        self.current_player.resigned = True
+        if self._history is not None:
+            self._history.clear()
+        active = self._active_players()
+        if len(active) == 1:
+            self._outcome = Outcome(active[0], EndReason.RESIGN)
+            self._stop_clock_at_win()
+            return
+        clock = self._clock
+        now = None
+        if clock is not None and clock.is_running:
+            now = self._time_source()
+        self._finish_turn(now, EndReason.RESIGN)
+
     def end_turn(self) -> None:
         if self._outcome is not None:
             raise ValueError("game is over")
@@ -589,13 +623,16 @@ class Game:
             now = self._time_source()
         self._finish_turn(now)
 
-    def _finish_turn(self, now: float | None) -> None:
+    def _finish_turn(
+        self, now: float | None, end_reason: EndReason = EndReason.FORCED_PASS
+    ) -> None:
         # now is None when no running clock needs settlement.
         for member in self._players:
             member.sunstones = min(member.sunstones, 3)
         self._turn_placements = 0
         self._free_moves = 0
-        if self._turn_had_progress:
+        # Resigning changes the active set, so start a fresh no-progress round.
+        if end_reason is EndReason.RESIGN or self._turn_had_progress:
             self._no_progress_turns = 0
         else:
             self._no_progress_turns += 1
@@ -603,29 +640,28 @@ class Game:
         player = self.current_player
         while len(player.rack) < 5 and player.pool:
             player.rack.append(player.pool.pop())
+        active = self._active_players()
         # Exchanges and passes do not count as progress; computer players
         # decline wind shifts that do not enable a placement, so a full round
         # without a placement, wind play, or wind purchase would repeat forever.
         stalled = (
-            self._no_progress_turns >= len(self._players)
+            self._no_progress_turns >= len(active)
             and any(
-                member.kind is PlayerKind.COMPUTER for member in self._players
+                member.kind is PlayerKind.COMPUTER for member in active
             )
         )
-        if stalled or all(
-            not self.has_legal_action(member) for member in self._players
-        ):
-            counts = [member.remaining_tiles for member in self._players]
+        if stalled or all(not self.has_legal_action(member) for member in active):
+            counts = [member.remaining_tiles for member in active]
             lowest = min(counts)
             lowest_players = [
-                member for member, count in zip(self._players, counts) if count == lowest
+                member for member, count in zip(active, counts) if count == lowest
             ]
             winner = lowest_players[0] if len(lowest_players) == 1 else None
-            self._outcome = Outcome(winner, EndReason.FORCED_PASS)
+            self._outcome = Outcome(winner, end_reason)
             if self._clock is not None and now is not None:
                 self._clock._stop_settled(now)
             return
-        self._current_index = (self._current_index + 1) % len(self._players)
+        self._current_index = self._next_active_index()
         if self._clock is not None and now is not None:
             self._clock._settle_turn(
                 now, self.current_player, self._current_index

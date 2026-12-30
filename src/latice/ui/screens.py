@@ -83,6 +83,7 @@ COMPUTER_ACTION_DELAY = 0.6
 REASON_IMMEDIATE_WIN = "IMMEDIATE_WIN"
 REASON_FORCED_PASS = "FORCED_PASS"
 REASON_TIMEOUT = "TIMEOUT"
+REASON_RESIGN = "RESIGN"
 # Copies PlayerKind.COMPUTER from latice.ai. Keep in sync: UI modules
 # intentionally do not import the engine at runtime.
 COMPUTER_KIND_NAME = "COMPUTER"
@@ -92,6 +93,7 @@ BUTTON_STACK_HEIGHT = BUTTON_ROWS * BUTTON_HEIGHT + (BUTTON_ROWS - 1) * GAP
 STATUS_LINE_COUNT = 2
 SERIES_STATUS_LINE_COUNT = STATUS_LINE_COUNT + 1
 RACK_SLOT_COUNT = 5
+PLAYER_BLOCK_GAP = 8
 PLAYER_BLOCK_LINES = 4
 STONE_LINE_INDEX = PLAYER_BLOCK_LINES - 1
 TIMED_PLAYER_BLOCK_LINES = PLAYER_BLOCK_LINES + 1
@@ -151,6 +153,7 @@ class PlayerProtocol(Protocol):
     rack: Sequence[Tile]
     sunstones: int
     halfstones: int
+    resigned: bool
 
 
 class OutcomeReasonProtocol(Protocol):
@@ -216,6 +219,8 @@ class GameProtocol(Protocol):
 
     def undo(self) -> bool: ...
 
+    def resign(self) -> None: ...
+
     # Optional at runtime: payloads may omit update_clock when untimed.
     def update_clock(self) -> bool: ...
 
@@ -225,6 +230,7 @@ class PanelAction(Enum):
     UNDO = auto()
     EXCHANGE = auto()
     BUY_WIND = auto()
+    RESIGN = auto()
     CONFIRM = auto()
     CANCEL = auto()
     PAY_SUNSTONE = auto()
@@ -251,6 +257,13 @@ class OverlayButton:
     label: str
     enabled: bool
     action: OverlayAction
+
+
+@dataclass(frozen=True)
+class ResignDialogButton:
+    rect: pygame.Rect
+    label: str
+    confirm: bool
 
 
 class SetupBoard(Enum):
@@ -2260,6 +2273,7 @@ class GameScreen(Screen):
             "buy_back_wind",
             "can_buy_back_wind",
             "undo",
+            "resign",
         ):
             if not callable(getattr(payload, method, None)):
                 raise TypeError(f"game payload must provide a callable {method}")
@@ -2315,6 +2329,7 @@ class GameScreen(Screen):
                 REASON_IMMEDIATE_WIN,
                 REASON_FORCED_PASS,
                 REASON_TIMEOUT,
+                REASON_RESIGN,
             ):
                 raise TypeError(
                     "game payload outcome reason must be an end reason"
@@ -2379,6 +2394,7 @@ class GameScreen(Screen):
         ) = None
         self.wind_index: int | None = None
         self.wind_source: tuple[int, int] | None = None
+        self._resign_dialog_open = False
         self._reset_computer_turn()
 
     def _reset_computer_turn(self) -> None:
@@ -2439,7 +2455,11 @@ class GameScreen(Screen):
         game = self.game
         if game is None:
             return []
-        players = list(game.players)
+        players = [
+            player
+            for player in game.players
+            if not getattr(player, "resigned", False)
+        ]
         if not players:
             return []
         lowest = min(self._remaining_count(player) for player in players)
@@ -2483,6 +2503,15 @@ class GameScreen(Screen):
         outcome = game.outcome
         if getattr(outcome.reason, "name", None) == REASON_IMMEDIATE_WIN:
             return f"{outcome.winner.name} ran out of tiles."
+        if getattr(outcome.reason, "name", None) == REASON_RESIGN:
+            resigned = [
+                player.name
+                for player in game.players
+                if getattr(player, "resigned", False)
+            ]
+            if not resigned:
+                return "A player resigned."
+            return f"{self._format_names(resigned)} resigned."
         if getattr(outcome.reason, "name", None) == REASON_TIMEOUT:
             clock = getattr(game, "clock", None)
             loser = None
@@ -2871,6 +2900,9 @@ class GameScreen(Screen):
             ):
                 self._handle_overlay_press(event.pos)
             return
+        if self._resign_dialog_open:
+            self._handle_resign_dialog_event(event)
+            return
         if self._is_computer_turn(game):
             if self._is_undo_key(event):
                 self._undo()
@@ -2967,6 +2999,149 @@ class GameScreen(Screen):
             and not getattr(event, "repeat", False)
         )
 
+    def _active_player_count(self) -> int:
+        game = self.game
+        if game is None:
+            return 0
+        return sum(
+            1
+            for player in game.players
+            if not getattr(player, "resigned", False)
+        )
+
+    def _resign_dialog_heading(self) -> str:
+        return "Resign game?"
+
+    def _resign_dialog_name(self) -> str:
+        game = self.game
+        if game is None:
+            return ""
+        return game.current_player.name
+
+    def _resign_dialog_consequence(self) -> str:
+        if self.game is None:
+            return ""
+        if self._active_player_count() <= 2:
+            return "will lose the game."
+        return (
+            "will be out and play continues only if legal moves remain; "
+            "otherwise the game ends at once."
+        )
+
+    def _resign_dialog_text(self) -> str:
+        name = self._resign_dialog_name()
+        consequence = self._resign_dialog_consequence()
+        return f"{name} {consequence}" if name else consequence
+
+    def _resign_dialog_lines(
+        self, font: pygame.font.Font, max_width: int
+    ) -> list[str]:
+        lines = []
+        name = self._resign_dialog_name()
+        if name:
+            lines.append(self._fit_text(font, name, max_width))
+        line = ""
+        for word in self._resign_dialog_consequence().split():
+            candidate = word if not line else f"{line} {word}"
+            if not line or font.size(candidate)[0] <= max_width:
+                line = candidate
+            else:
+                lines.append(line)
+                line = word
+        if line:
+            lines.append(line)
+        return lines
+
+    def _draw_resign_dialog_text(
+        self,
+        surface: pygame.Surface,
+        font: pygame.font.Font,
+        color: tuple[int, int, int],
+        rect: pygame.Rect,
+    ) -> None:
+        line_height = font.get_linesize()
+        for index, line in enumerate(
+            self._resign_dialog_lines(font, rect.width - 4)
+        ):
+            self._blit_text(
+                surface,
+                font,
+                line,
+                color,
+                pygame.Rect(
+                    rect.x,
+                    rect.y + index * line_height,
+                    rect.width,
+                    line_height,
+                ),
+            )
+
+    def _resign_dialog_card_rect(self, layout: Layout) -> pygame.Rect:
+        return self._overlay_card_rect(layout)
+
+    def _resign_dialog_buttons(
+        self, layout: Layout
+    ) -> list[ResignDialogButton]:
+        card = self._resign_dialog_card_rect(layout)
+        top = card.bottom - OVERLAY_PADDING - OVERLAY_BUTTON_HEIGHT
+        resign_rect = pygame.Rect(
+            card.x + OVERLAY_PADDING,
+            top,
+            OVERLAY_BUTTON_WIDTH,
+            OVERLAY_BUTTON_HEIGHT,
+        )
+        cancel_rect = pygame.Rect(
+            resign_rect.right + OVERLAY_BUTTON_GAP,
+            top,
+            OVERLAY_BUTTON_WIDTH,
+            OVERLAY_BUTTON_HEIGHT,
+        )
+        return [
+            ResignDialogButton(resign_rect, "Resign", True),
+            ResignDialogButton(cancel_rect, "Cancel", False),
+        ]
+
+    def _open_resign_dialog(self) -> None:
+        game = self.game
+        if game is None or game.game_over:
+            return
+        if (
+            self.pending_action is not None
+            or self.exchange_mode
+            or self.wind_index is not None
+            or self._is_computer_turn(game)
+        ):
+            return
+        self._resign_dialog_open = True
+
+    def _close_resign_dialog(self) -> None:
+        self._resign_dialog_open = False
+
+    def _confirm_resign(self) -> None:
+        game = self.game
+        if game is None:
+            return
+        try:
+            game.resign()
+        except ValueError as error:
+            self._set_feedback(str(error) or "Cannot resign.")
+            return
+        self._cancel()
+        self._reset_computer_turn()
+
+    def _handle_resign_dialog_event(self, event: pygame.event.Event) -> None:
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+            self._close_resign_dialog()
+            return
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            for button in self._resign_dialog_buttons(self._layout):
+                if button.rect.collidepoint(event.pos):
+                    if button.confirm:
+                        self._confirm_resign()
+                    else:
+                        self._close_resign_dialog()
+                    return
+
     def _handle_computer_turn_press(self, pos: tuple[int, int]) -> None:
         for control in self._panel_controls(self._layout):
             if control.rect.collidepoint(pos):
@@ -2991,6 +3166,7 @@ class GameScreen(Screen):
         self._skip_computer_dt = True
 
     def _cancel(self) -> None:
+        self._resign_dialog_open = False
         self.pending_action = None
         self.wind_index = None
         self.wind_source = None
@@ -3057,18 +3233,14 @@ class GameScreen(Screen):
         rows = self._panel_row_rects(layout)
         left_width = (rows[0].width - self.theme.gap) // 2
         right_width = rows[0].width - left_width - self.theme.gap
+        left_x = rows[0].x
+        split_x = left_x + left_width + self.theme.gap
         return [
-            pygame.Rect(
-                rows[0].x, rows[0].y, left_width, BUTTON_HEIGHT
-            ),
-            pygame.Rect(
-                rows[0].x + left_width + self.theme.gap,
-                rows[0].y,
-                right_width,
-                BUTTON_HEIGHT,
-            ),
+            pygame.Rect(left_x, rows[0].y, left_width, BUTTON_HEIGHT),
+            pygame.Rect(split_x, rows[0].y, right_width, BUTTON_HEIGHT),
             rows[1],
-            rows[2],
+            pygame.Rect(left_x, rows[2].y, left_width, BUTTON_HEIGHT),
+            pygame.Rect(split_x, rows[2].y, right_width, BUTTON_HEIGHT),
         ]
 
     def _panel_controls(self, layout: Layout) -> list[PanelControl]:
@@ -3092,6 +3264,7 @@ class GameScreen(Screen):
                 PanelControl(
                     rects[3], buy_label, False, PanelAction.BUY_WIND
                 ),
+                PanelControl(rects[4], "Resign", False, PanelAction.RESIGN),
             ]
         player = game.current_player
         if self.pending_action is not None:
@@ -3108,7 +3281,7 @@ class GameScreen(Screen):
                     player.halfstones >= 2,
                     PanelAction.PAY_HALFSTONES,
                 ),
-                PanelControl(rows[2], "Cancel", True, PanelAction.CANCEL),
+                PanelControl(rects[3], "Cancel", True, PanelAction.CANCEL),
             ]
         if self.wind_index is not None:
             return [
@@ -3146,6 +3319,12 @@ class GameScreen(Screen):
                 game.can_buy_back_wind(),
                 PanelAction.BUY_WIND,
             ),
+            PanelControl(
+                rects[4],
+                "Resign",
+                not self._is_computer_turn(game),
+                PanelAction.RESIGN,
+            ),
         ]
 
     def _handle_panel_press(self, pos: tuple[int, int]) -> bool:
@@ -3167,6 +3346,8 @@ class GameScreen(Screen):
             self.exchange_selection.clear()
         elif action is PanelAction.BUY_WIND:
             self._buy_back_wind()
+        elif action is PanelAction.RESIGN:
+            self._open_resign_dialog()
         elif action is PanelAction.CONFIRM:
             self._confirm_exchange()
         elif action is PanelAction.CANCEL:
@@ -3324,6 +3505,7 @@ class GameScreen(Screen):
         self._draw_rack(surface, layout)
         self._draw_panel(surface, layout)
         self._draw_overlay(surface, layout)
+        self._draw_resign_dialog(surface, layout)
 
     def _draw_board_themed(
         self, surface: pygame.Surface, layout: Layout
@@ -3693,7 +3875,7 @@ class GameScreen(Screen):
             )
             required = (
                 player_count * (line_count * linesize)
-                + (player_count - 1) * self.theme.gap
+                + (player_count - 1) * PLAYER_BLOCK_GAP
             )
             if required <= area:
                 return size
@@ -3736,8 +3918,14 @@ class GameScreen(Screen):
         wins_text: str = "",
         wins_line_index: int = SERIES_WINS_LINE_INDEX,
     ) -> None:
+        if getattr(player, "resigned", False):
+            marker = " (out)"
+            name_width = block.width - 4 - font.size(marker)[0]
+            name = self._fit_text(font, player.name, name_width) + marker
+        else:
+            name = player.name
         lines = [
-            player.name,
+            name,
             f"Pool: {len(player.pool)}",
             f"Rack: {len(player.rack)}",
         ]
@@ -4072,7 +4260,7 @@ class GameScreen(Screen):
             )
             required = (
                 len(players) * (line_count * linesize)
-                + max(0, len(players) - 1) * theme.gap
+                + max(0, len(players) - 1) * PLAYER_BLOCK_GAP
             )
             if required <= area:
                 font_size = size
@@ -4096,7 +4284,7 @@ class GameScreen(Screen):
                 inner_x,
                 panel.y
                 + header_extra
-                + index * (block_height + theme.gap),
+                + index * (block_height + PLAYER_BLOCK_GAP),
                 inner_width,
                 block_height,
             )
@@ -4211,7 +4399,7 @@ class GameScreen(Screen):
         for index, player in enumerate(players):
             block = pygame.Rect(
                 inner_x,
-                panel.y + index * (block_height + self.theme.gap),
+                panel.y + index * (block_height + PLAYER_BLOCK_GAP),
                 inner_width,
                 block_height,
             )
@@ -4281,6 +4469,7 @@ class GameScreen(Screen):
         self._draw_rack(surface, layout)
         self._draw_panel(surface, layout)
         self._draw_overlay(surface, layout)
+        self._draw_resign_dialog(surface, layout)
 
     def _draw_overlay_themed(
         self, surface: pygame.Surface, layout: Layout
@@ -4423,6 +4612,130 @@ class GameScreen(Screen):
             )
             if label:
                 rendered = text_font.render(label, True, color)
+                surface.blit(
+                    rendered,
+                    rendered.get_rect(center=button.rect.center),
+                )
+
+    def _draw_resign_dialog(
+        self, surface: pygame.Surface, layout: Layout
+    ) -> None:
+        if not self._resign_dialog_open or self.game is None:
+            return
+        if self.theme.decorated:
+            self._draw_resign_dialog_themed(surface, layout)
+            return
+        self._draw_resign_dialog_plain(surface, layout)
+
+    def _draw_resign_dialog_themed(
+        self, surface: pygame.Surface, layout: Layout
+    ) -> None:
+        theme = self.theme
+        scrim = pygame.Surface(layout.window_size, pygame.SRCALPHA)
+        scrim.fill((0, 7, 14, 156))
+        surface.blit(scrim, (0, 0))
+        card = self._resign_dialog_card_rect(layout)
+        ocean.draw_panel(
+            surface,
+            card,
+            radius=20,
+            fill=theme.panel_fill,  # type: ignore[attr-defined]
+            border=theme.panel_border,  # type: ignore[attr-defined]
+            accent_top=theme.panel_accent,  # type: ignore[attr-defined]
+            accent_margin=20,
+            shadow_alpha=150,
+            shadow_grow=12,
+            shadow_offset=16,
+        )
+        inner_x = card.x + OVERLAY_PADDING
+        inner_width = card.width - 2 * OVERLAY_PADDING
+        heading_font = theme.black_font(26)  # type: ignore[attr-defined]
+        self._blit_text(
+            surface,
+            heading_font,
+            self._resign_dialog_heading(),
+            theme.text,
+            pygame.Rect(
+                inner_x,
+                card.y + OVERLAY_HEADING_TOP + 4,
+                inner_width,
+                OVERLAY_HEADING_HEIGHT,
+            ),
+        )
+        text_font = theme.get_font(16)
+        text_top = card.y + OVERLAY_REASON_TOP + 6
+        text_bottom = card.bottom - OVERLAY_PADDING - OVERLAY_BUTTON_HEIGHT
+        self._draw_resign_dialog_text(
+            surface,
+            text_font,
+            theme.muted,  # type: ignore[attr-defined]
+            pygame.Rect(
+                inner_x,
+                text_top,
+                inner_width,
+                text_bottom - text_top,
+            ),
+        )
+        button_font = theme.bold_font(14)  # type: ignore[attr-defined]
+        for index, button in enumerate(self._resign_dialog_buttons(layout)):
+            label = self._fit_text(
+                button_font, button.label, button.rect.width - 12
+            )
+            ocean.draw_button(
+                surface,
+                button.rect,
+                label,
+                button_font,
+                primary=index == 0,
+                enabled=True,
+                radius=theme.button_radius,  # type: ignore[attr-defined]
+            )
+
+    def _draw_resign_dialog_plain(
+        self, surface: pygame.Surface, layout: Layout
+    ) -> None:
+        scrim = pygame.Surface(layout.window_size, pygame.SRCALPHA)
+        scrim.fill(OVERLAY_SCRIM_RGBA)
+        surface.blit(scrim, (0, 0))
+        card = self._resign_dialog_card_rect(layout)
+        pygame.draw.rect(surface, self.theme.background, card)
+        pygame.draw.rect(surface, self.theme.text, card, width=2)
+        inner_x = card.x + OVERLAY_PADDING
+        inner_width = card.width - 2 * OVERLAY_PADDING
+        heading_font = self.theme.get_font(OVERLAY_HEADING_FONT_SIZE)
+        text_font = self.theme.get_font(OVERLAY_TEXT_FONT_SIZE)
+        self._blit_text(
+            surface,
+            heading_font,
+            self._resign_dialog_heading(),
+            self.theme.text,
+            pygame.Rect(
+                inner_x,
+                card.y + OVERLAY_HEADING_TOP,
+                inner_width,
+                OVERLAY_HEADING_HEIGHT,
+            ),
+        )
+        text_top = card.y + OVERLAY_REASON_TOP
+        text_bottom = card.bottom - OVERLAY_PADDING - OVERLAY_BUTTON_HEIGHT
+        self._draw_resign_dialog_text(
+            surface,
+            text_font,
+            self.theme.text,
+            pygame.Rect(
+                inner_x,
+                text_top,
+                inner_width,
+                text_bottom - text_top,
+            ),
+        )
+        for button in self._resign_dialog_buttons(layout):
+            pygame.draw.rect(surface, self.theme.text, button.rect, width=2)
+            label = self._fit_text(
+                text_font, button.label, button.rect.width - 8
+            )
+            if label:
+                rendered = text_font.render(label, True, self.theme.text)
                 surface.blit(
                     rendered,
                     rendered.get_rect(center=button.rect.center),
