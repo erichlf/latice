@@ -88,11 +88,12 @@ REASON_RESIGN = "RESIGN"
 # intentionally do not import the engine at runtime.
 COMPUTER_KIND_NAME = "COMPUTER"
 BUTTON_HEIGHT = 40
-BUTTON_ROWS = 4
+BUTTON_ROWS = 3
 BUTTON_STACK_HEIGHT = BUTTON_ROWS * BUTTON_HEIGHT + (BUTTON_ROWS - 1) * GAP
 STATUS_LINE_COUNT = 2
 SERIES_STATUS_LINE_COUNT = STATUS_LINE_COUNT + 1
 RACK_SLOT_COUNT = 5
+PLAYER_BLOCK_GAP = 8
 PLAYER_BLOCK_LINES = 4
 STONE_LINE_INDEX = PLAYER_BLOCK_LINES - 1
 TIMED_PLAYER_BLOCK_LINES = PLAYER_BLOCK_LINES + 1
@@ -3011,14 +3012,69 @@ class GameScreen(Screen):
     def _resign_dialog_heading(self) -> str:
         return "Resign game?"
 
-    def _resign_dialog_text(self) -> str:
+    def _resign_dialog_name(self) -> str:
         game = self.game
         if game is None:
             return ""
-        name = game.current_player.name
+        return game.current_player.name
+
+    def _resign_dialog_consequence(self) -> str:
+        if self.game is None:
+            return ""
         if self._active_player_count() <= 2:
-            return f"{name} will lose the game."
-        return f"{name} will be out and play continues."
+            return "will lose the game."
+        return (
+            "will be out and play continues only if legal moves remain; "
+            "otherwise the game ends at once."
+        )
+
+    def _resign_dialog_text(self) -> str:
+        name = self._resign_dialog_name()
+        consequence = self._resign_dialog_consequence()
+        return f"{name} {consequence}" if name else consequence
+
+    def _resign_dialog_lines(
+        self, font: pygame.font.Font, max_width: int
+    ) -> list[str]:
+        lines = []
+        name = self._resign_dialog_name()
+        if name:
+            lines.append(self._fit_text(font, name, max_width))
+        line = ""
+        for word in self._resign_dialog_consequence().split():
+            candidate = word if not line else f"{line} {word}"
+            if not line or font.size(candidate)[0] <= max_width:
+                line = candidate
+            else:
+                lines.append(line)
+                line = word
+        if line:
+            lines.append(line)
+        return lines
+
+    def _draw_resign_dialog_text(
+        self,
+        surface: pygame.Surface,
+        font: pygame.font.Font,
+        color: tuple[int, int, int],
+        rect: pygame.Rect,
+    ) -> None:
+        line_height = font.get_linesize()
+        for index, line in enumerate(
+            self._resign_dialog_lines(font, rect.width - 4)
+        ):
+            self._blit_text(
+                surface,
+                font,
+                line,
+                color,
+                pygame.Rect(
+                    rect.x,
+                    rect.y + index * line_height,
+                    rect.width,
+                    line_height,
+                ),
+            )
 
     def _resign_dialog_card_rect(self, layout: Layout) -> pygame.Rect:
         return self._overlay_card_rect(layout)
@@ -3177,19 +3233,14 @@ class GameScreen(Screen):
         rows = self._panel_row_rects(layout)
         left_width = (rows[0].width - self.theme.gap) // 2
         right_width = rows[0].width - left_width - self.theme.gap
+        left_x = rows[0].x
+        split_x = left_x + left_width + self.theme.gap
         return [
-            pygame.Rect(
-                rows[0].x, rows[0].y, left_width, BUTTON_HEIGHT
-            ),
-            pygame.Rect(
-                rows[0].x + left_width + self.theme.gap,
-                rows[0].y,
-                right_width,
-                BUTTON_HEIGHT,
-            ),
-            rows[1],
+            pygame.Rect(left_x, rows[0].y, left_width, BUTTON_HEIGHT),
+            pygame.Rect(split_x, rows[0].y, right_width, BUTTON_HEIGHT),
+            pygame.Rect(left_x, rows[1].y, left_width, BUTTON_HEIGHT),
             rows[2],
-            rows[3],
+            pygame.Rect(split_x, rows[1].y, right_width, BUTTON_HEIGHT),
         ]
 
     def _panel_controls(self, layout: Layout) -> list[PanelControl]:
@@ -3824,7 +3875,7 @@ class GameScreen(Screen):
             )
             required = (
                 player_count * (line_count * linesize)
-                + (player_count - 1) * self.theme.gap
+                + (player_count - 1) * PLAYER_BLOCK_GAP
             )
             if required <= area:
                 return size
@@ -3867,9 +3918,12 @@ class GameScreen(Screen):
         wins_text: str = "",
         wins_line_index: int = SERIES_WINS_LINE_INDEX,
     ) -> None:
-        name = player.name + (
-            " (out)" if getattr(player, "resigned", False) else ""
-        )
+        if getattr(player, "resigned", False):
+            marker = " (out)"
+            name_width = block.width - 4 - font.size(marker)[0]
+            name = self._fit_text(font, player.name, name_width) + marker
+        else:
+            name = player.name
         lines = [
             name,
             f"Pool: {len(player.pool)}",
@@ -4206,7 +4260,7 @@ class GameScreen(Screen):
             )
             required = (
                 len(players) * (line_count * linesize)
-                + max(0, len(players) - 1) * theme.gap
+                + max(0, len(players) - 1) * PLAYER_BLOCK_GAP
             )
             if required <= area:
                 font_size = size
@@ -4230,7 +4284,7 @@ class GameScreen(Screen):
                 inner_x,
                 panel.y
                 + header_extra
-                + index * (block_height + theme.gap),
+                + index * (block_height + PLAYER_BLOCK_GAP),
                 inner_width,
                 block_height,
             )
@@ -4345,7 +4399,7 @@ class GameScreen(Screen):
         for index, player in enumerate(players):
             block = pygame.Rect(
                 inner_x,
-                panel.y + index * (block_height + self.theme.gap),
+                panel.y + index * (block_height + PLAYER_BLOCK_GAP),
                 inner_width,
                 block_height,
             )
@@ -4609,16 +4663,17 @@ class GameScreen(Screen):
             ),
         )
         text_font = theme.get_font(16)
-        self._blit_text(
+        text_top = card.y + OVERLAY_REASON_TOP + 6
+        text_bottom = card.bottom - OVERLAY_PADDING - OVERLAY_BUTTON_HEIGHT
+        self._draw_resign_dialog_text(
             surface,
             text_font,
-            self._resign_dialog_text(),
             theme.muted,  # type: ignore[attr-defined]
             pygame.Rect(
                 inner_x,
-                card.y + OVERLAY_REASON_TOP + 6,
+                text_top,
                 inner_width,
-                OVERLAY_REASON_HEIGHT,
+                text_bottom - text_top,
             ),
         )
         button_font = theme.bold_font(14)  # type: ignore[attr-defined]
@@ -4661,16 +4716,17 @@ class GameScreen(Screen):
                 OVERLAY_HEADING_HEIGHT,
             ),
         )
-        self._blit_text(
+        text_top = card.y + OVERLAY_REASON_TOP
+        text_bottom = card.bottom - OVERLAY_PADDING - OVERLAY_BUTTON_HEIGHT
+        self._draw_resign_dialog_text(
             surface,
             text_font,
-            self._resign_dialog_text(),
             self.theme.text,
             pygame.Rect(
                 inner_x,
-                card.y + OVERLAY_REASON_TOP,
+                text_top,
                 inner_width,
-                OVERLAY_REASON_HEIGHT,
+                text_bottom - text_top,
             ),
         )
         for button in self._resign_dialog_buttons(layout):

@@ -2024,11 +2024,11 @@ def test_ui_modules_do_not_import_rules_modules():
     assert "RUNTIME_IMPORT_OK" in result.stdout
 
 
-def make_render_screen():
+def make_render_screen(theme_cls=Theme):
     pygame.init()
     pygame.display.set_mode((1, 1))
     pygame.font.init()
-    theme = Theme()
+    theme = theme_cls()
     assets = AssetLoader()
     switches = []
     screen = GameScreen(
@@ -2329,8 +2329,9 @@ def test_game_screen_draws_current_player_rack_in_order_with_empty_outlines(size
 PANEL_FONT_SIZES = (24, 22, 20, 18, 16, 14, 12, 10)
 STATUS_LINE_COUNT = 2
 BUTTON_HEIGHT = 40
-BUTTON_ROWS = 4
+BUTTON_ROWS = 3
 BUTTON_STACK_HEIGHT = BUTTON_ROWS * BUTTON_HEIGHT + (BUTTON_ROWS - 1) * GAP
+PLAYER_BLOCK_GAP = 8
 
 
 def panel_inner_width(layout, theme):
@@ -2356,14 +2357,21 @@ def panel_button_rects(layout, theme):
     rows = panel_row_rects(layout, theme)
     left_width = (rows[0].width - theme.gap) // 2
     right_width = rows[0].width - left_width - theme.gap
-    left = pygame.Rect(rows[0].x, rows[0].y, left_width, BUTTON_HEIGHT)
-    right = pygame.Rect(
+    row0_left = pygame.Rect(rows[0].x, rows[0].y, left_width, BUTTON_HEIGHT)
+    row0_right = pygame.Rect(
         rows[0].x + left_width + theme.gap,
         rows[0].y,
         right_width,
         BUTTON_HEIGHT,
     )
-    return [left, right, rows[1], rows[2], rows[3]]
+    row1_left = pygame.Rect(rows[1].x, rows[1].y, left_width, BUTTON_HEIGHT)
+    row1_right = pygame.Rect(
+        rows[1].x + left_width + theme.gap,
+        rows[1].y,
+        right_width,
+        BUTTON_HEIGHT,
+    )
+    return [row0_left, row0_right, row1_left, rows[2], row1_right]
 
 
 def selected_panel_size(
@@ -2372,6 +2380,7 @@ def selected_panel_size(
     player_count,
     line_count=4,
     status_line_count=STATUS_LINE_COUNT,
+    header_extra=0,
 ):
     for size in PANEL_FONT_SIZES:
         linesize = theme.get_font(size).get_linesize()
@@ -2380,10 +2389,11 @@ def selected_panel_size(
             - BUTTON_STACK_HEIGHT
             - status_line_count * linesize
             - 2 * theme.gap
+            - header_extra
         )
         required = (
             player_count * (line_count * linesize)
-            + (player_count - 1) * theme.gap
+            + (player_count - 1) * PLAYER_BLOCK_GAP
         )
         if required <= area:
             return size
@@ -2391,7 +2401,12 @@ def selected_panel_size(
 
 
 def player_block_rects(
-    layout, theme, player_count, font_size, line_count=4
+    layout,
+    theme,
+    player_count,
+    font_size,
+    line_count=4,
+    header_extra=0,
 ):
     linesize = theme.get_font(font_size).get_linesize()
     block_height = line_count * linesize
@@ -2401,7 +2416,8 @@ def player_block_rects(
         pygame.Rect(
             inner_x,
             layout.panel_rect.y
-            + index * (block_height + theme.gap),
+            + header_extra
+            + index * (block_height + PLAYER_BLOCK_GAP),
             inner_width,
             block_height,
         )
@@ -2651,9 +2667,12 @@ def expected_player_block(
         )
         block.set_clip(previous)
 
-    name = player.name + (
-        " (out)" if getattr(player, "resigned", False) else ""
-    )
+    if getattr(player, "resigned", False):
+        marker = " (out)"
+        name_width = width - 4 - font.size(marker)[0]
+        name = fit_test_text(font, player.name, name_width) + marker
+    else:
+        name = player.name
     draw_text(name, 0)
     draw_text(f"Pool: {len(player.pool)}", 1)
     draw_text(f"Rack: {len(player.rack)}", 2)
@@ -2794,7 +2813,7 @@ def test_game_screen_draws_panel_blocks_for_players(size, player_count):
     if size == (1200, 800) and player_count == 4:
         assert font_size == 24
     if size == (800, 600) and player_count == 4:
-        assert font_size == 14
+        assert font_size == 18
     font = theme.get_font(font_size)
     blocks = player_block_rects(layout, theme, player_count, font_size)
     inner_width = panel_inner_width(layout, theme)
@@ -2835,6 +2854,70 @@ def test_game_screen_draws_panel_blocks_for_players(size, player_count):
     )
 
 
+@pytest.mark.parametrize("theme_cls", [Theme, AbyssalTheme])
+@pytest.mark.parametrize("player_count", [3, 4])
+def test_game_screen_three_and_four_player_panels_fit_800x600(
+    theme_cls, player_count
+):
+    screen, theme, _assets, _switches = make_render_screen(theme_cls)
+    game = make_panel_game(player_count)
+    screen.enter(game)
+    layout = compute_layout((800, 600))
+    surface = pygame.Surface(layout.window_size)
+    screen.draw(surface, layout)
+
+    panel = layout.panel_rect
+    controls = screen._panel_controls(layout)
+    assert min(control.rect.y for control in controls) == (
+        panel.bottom - BUTTON_STACK_HEIGHT
+    )
+    by_action = {control.action: control.rect for control in controls}
+    exchange = by_action[PanelAction.EXCHANGE]
+    resign = by_action[PanelAction.RESIGN]
+    assert resign.y == exchange.y
+    assert resign.left >= exchange.right
+
+    header_extra = 54 if theme.decorated else 0
+    font_size = selected_panel_size(
+        theme, layout, player_count, header_extra=header_extra
+    )
+    linesize = theme.get_font(font_size).get_linesize()
+    blocks = player_block_rects(
+        layout,
+        theme,
+        player_count,
+        font_size,
+        header_extra=header_extra,
+    )
+    stack_top = panel.bottom - BUTTON_STACK_HEIGHT
+    if theme.decorated:
+        status_top = max(
+            stack_top - theme.gap - STATUS_LINE_COUNT * linesize - 4,
+            stack_top - theme.gap - 52,
+        )
+    else:
+        status_top = stack_top - theme.gap - STATUS_LINE_COUNT * linesize
+    assert blocks[-1].bottom <= status_top
+    for block in blocks:
+        assert panel.contains(block)
+        for line_index in range(4):
+            line_rect = pygame.Rect(
+                block.x + 2,
+                block.y + line_index * linesize,
+                block.width - 4,
+                linesize,
+            )
+            assert any(
+                sum(
+                    abs(surface.get_at((x, y))[channel] - theme.text[channel])
+                    for channel in range(3)
+                )
+                < 100
+                for x in range(line_rect.left, line_rect.right)
+                for y in range(line_rect.top, line_rect.bottom)
+            )
+
+
 def test_game_screen_accent_block_outline_leaves_interior_unchanged():
     screen, theme, _assets, _switches = make_render_screen()
     game = make_panel_game(2)
@@ -2857,13 +2940,13 @@ def test_game_screen_accent_block_outline_leaves_interior_unchanged():
     assert_interior_unchanged(accented, plain, blocks[0], inset=2)
 
 
-def test_game_screen_selects_panel_font_24_and_14_for_four_players():
+def test_game_screen_selects_panel_font_24_and_18_for_four_players():
     screen, theme, assets, _switches = make_render_screen()
     game = make_panel_game(4)
     screen.enter(game)
     for size, expected_size in [
         ((1200, 800), 24),
-        ((800, 600), 14),
+        ((800, 600), 18),
     ]:
         layout = compute_layout(size)
         assert selected_panel_size(theme, layout, 4) == expected_size
@@ -3277,6 +3360,42 @@ def test_game_screen_long_name_clips_and_moves_no_other_line():
         long_surface.subsurface(lower_actual), "RGB"
     ) == pygame.image.tobytes(
         short_surface.subsurface(lower_actual), "RGB"
+    )
+
+
+def test_game_screen_resigned_long_name_keeps_out_marker_visible():
+    screen, theme, assets, switches = make_render_screen()
+    game = make_panel_game(4)
+    game.players[0].resigned = True
+    game.players[0].name = "W" * 40
+    screen.enter(game)
+    size = (800, 600)
+    layout = compute_layout(size)
+    surface = pygame.Surface(size)
+    screen.draw(surface, layout)
+
+    assert switches == []
+    font_size = selected_panel_size(theme, layout, 4)
+    font = theme.get_font(font_size)
+    blocks = player_block_rects(layout, theme, 4, font_size)
+    block = blocks[0]
+    inner_width = panel_inner_width(layout, theme)
+    expected = expected_player_block(
+        game.players[0],
+        font,
+        theme,
+        assets,
+        inner_width,
+        block.height,
+    )
+    inner = pygame.Rect(
+        block.x + 2, block.y + 2, block.width - 4, block.height - 4
+    )
+    expected_inner = pygame.Rect(2, 2, block.width - 4, block.height - 4)
+    assert pygame.image.tobytes(
+        surface.subsurface(inner), "RGB"
+    ) == pygame.image.tobytes(
+        expected.subsurface(expected_inner), "RGB"
     )
 
 
@@ -9935,8 +10054,16 @@ def make_resign_multiplayer_game(player_count):
     ("player_count", "expected_text"),
     [
         (2, "Alice will lose the game."),
-        (3, "Alice will be out and play continues."),
-        (4, "Alice will be out and play continues."),
+        (
+            3,
+            "Alice will be out and play continues only if legal moves remain; "
+            "otherwise the game ends at once.",
+        ),
+        (
+            4,
+            "Alice will be out and play continues only if legal moves remain; "
+            "otherwise the game ends at once.",
+        ),
     ],
 )
 def test_game_screen_resign_dialog_layout_and_text(player_count, expected_text):
@@ -9962,6 +10089,43 @@ def test_game_screen_resign_dialog_layout_and_text(player_count, expected_text):
     assert first.right < second.left
     assert first.bottom == card.bottom - 24
     assert second.bottom == card.bottom - 24
+
+
+@pytest.mark.parametrize("theme_cls", [Theme, AbyssalTheme])
+@pytest.mark.parametrize("player_count", [2, 3, 4])
+def test_game_screen_resign_dialog_keeps_consequence_visible_for_long_name(
+    theme_cls, player_count
+):
+    screen, theme, _assets, _switches = make_render_screen(theme_cls)
+    game = make_panel_game(player_count)
+    _surface, layout = enter_and_draw(screen, game)
+    click_center(screen, panel_button_rects(layout, theme)[4])
+    consequence = (
+        "will lose the game."
+        if player_count == 2
+        else (
+            "will be out and play continues only if legal moves remain; "
+            "otherwise the game ends at once."
+        )
+    )
+
+    for name in ["Alice", "W" * 40]:
+        game.players[0].name = name
+        drawn = []
+        original_blit_text = screen._blit_text
+
+        def spy_blit_text(surface, font, text, color, rect):
+            drawn.append(screen._fit_text(font, text, rect.width - 4))
+            original_blit_text(surface, font, text, color, rect)
+
+        screen._blit_text = spy_blit_text
+        try:
+            surface = pygame.Surface(layout.window_size)
+            screen.draw(surface, layout)
+        finally:
+            screen._blit_text = original_blit_text
+        rendered = " ".join(part for part in drawn if part)
+        assert consequence in rendered
 
 
 def test_game_screen_resign_dialog_draws_scrim_and_closes_cleanly():

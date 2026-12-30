@@ -78,12 +78,14 @@ and Cancel or Esc closes the dialog, leaving the game as it was; clocks keep
 running while the dialog is open. Confirming in a 2 player game ends the game
 at once with the opponent as winner. In a 3 or 4 player game the resigned
 player is out and skipped on later turns, their placed tiles stay on the board,
-and the remaining players play on until one is left. The panel marks a
-resigned player as out. A resignation clears the undo history, so Undo cannot
-reverse it, but actions taken after the resignation can still be undone one at
-a time back to it. Resign is disabled during a computer turn and when there is
-no game or the game is over, and it does nothing during a payment choice,
-exchange selection, or wind mode.
+and the remaining players play on until one of them plays their last tile, only
+one player is left, or no remaining player has a legal action. In that last
+case the remaining player with the fewest tiles left wins, and a tie is
+possible. The panel marks a resigned player as out. A resignation clears the
+undo history, so Undo cannot reverse it, but actions taken after the resignation
+can still be undone one at a time back to it. Resign is disabled during a
+computer turn and when there is no game or the game is over, and it does nothing
+during a payment choice, exchange selection, or wind mode.
 
 Right-click or Esc cancels the current selection or mode. During a computer
 player's turn, other game mouse and keyboard input is ignored while the
