@@ -927,6 +927,26 @@ def test_resign_with_accumulated_no_progress_continues_when_legal_moves_remain()
     assert game.current_player is bob
 
 
+def test_resign_then_no_progress_turn_continues_when_legal_moves_remain():
+    board = Board()
+    board.seed((4, 4), RED_BIRD)
+    alice = Player("Alice", rack=[NAVY_BIRD])
+    bob = Player("Bob", rack=[NAVY_BIRD], kind=PlayerKind.COMPUTER)
+    carol = Player("Carol", rack=[NAVY_BIRD], kind=PlayerKind.COMPUTER)
+    game = Game(board, [alice, bob, carol], 0)
+
+    game.end_turn()
+    game.end_turn()
+    game.resign()
+    assert game.outcome is None
+    assert game.current_player is alice
+
+    game.end_turn()
+
+    assert game.outcome is None
+    assert game.current_player is bob
+
+
 def test_resign_undo_stops_at_resignation_and_undoes_later_actions():
     board = Board()
     board.seed((4, 4), RED_BIRD)

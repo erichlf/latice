@@ -631,7 +631,8 @@ class Game:
             member.sunstones = min(member.sunstones, 3)
         self._turn_placements = 0
         self._free_moves = 0
-        if self._turn_had_progress:
+        # Resigning changes the active set, so start a fresh no-progress round.
+        if end_reason is EndReason.RESIGN or self._turn_had_progress:
             self._no_progress_turns = 0
         else:
             self._no_progress_turns += 1
@@ -644,8 +645,7 @@ class Game:
         # decline wind shifts that do not enable a placement, so a full round
         # without a placement, wind play, or wind purchase would repeat forever.
         stalled = (
-            end_reason is not EndReason.RESIGN
-            and self._no_progress_turns >= len(active)
+            self._no_progress_turns >= len(active)
             and any(
                 member.kind is PlayerKind.COMPUTER for member in active
             )
